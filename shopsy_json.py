@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-Shopsy Telegram Bot - Complete Version
+Shopsy Telegram Bot - Fixed Concurrency (10)
 - JSON Login support
-- OTP Login support  
-- Parallel Game Exploit
+- OTP Login support
+- Parallel Game Exploit (always 10 parallel)
 - Account Deletion
+- Multi-owner support
 """
 
 import os
@@ -41,11 +42,16 @@ except ImportError:
 # ============================================================
 # CONFIGURATION
 # ============================================================
-BOT_TOKEN = "8746728090:AAF7w6T38PdrSD5qYI0_1mVBStsLt8HS4Qw"
-OWNER_ID = 5177144784
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "8746728090:AAF7w6T38PdrSD5qYI0_1mVBStsLt8HS4Qw")
+OWNER_IDS = [int(x.strip()) for x in os.getenv("OWNER_IDS", "5177144784").split(",") if x.strip()]
+
 ALLOWED_USERS_FILE = "allowed_users.json"
 DATA_DIR = Path("data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+# Fixed concurrency - always 10
+PARALLEL = 10
 
 # Conversation states
 (
@@ -57,12 +63,10 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
     ACCOUNTS_MENU,
     PLAY_MENU,
     PLAY_GAME_SELECT,
-    PLAY_CONCURRENCY,
-    PLAY_RUNNING,
     DELETE_MENU,
     DELETE_CONFIRM,
     DELETE_OTP,
-) = range(13)
+) = range(11)  # removed PLAY_CONCURRENCY and PLAY_RUNNING
 
 # ============================================================
 # GAME CONFIGURATION
@@ -76,7 +80,6 @@ GAMES = [
     {"id": "nazaria", "name": "Nazar Pop", "play_time": 45, "gems": 100},
 ]
 
-DEFAULT_PARALLEL = 50
 FAST_PLAY_SEC = 18
 DEFAULT_PINCODE = "226001"
 
@@ -899,7 +902,7 @@ async def parallel_game_exploit(
 
 async def parallel_gullak_exploit(
     client: AsyncShopsyClient,
-    parallel_count: int = 10,
+    parallel_count: int,
     progress_callback=None,
 ) -> tuple[int, List[str]]:
     logs = []
@@ -939,7 +942,7 @@ async def parallel_gullak_exploit(
 
 async def run_all_games(
     client: AsyncShopsyClient,
-    parallel_configs: Dict[str, int],
+    parallel_count: int,
     start_sleep: float = 0.0,
     burst_delay: float = 0.0,
     progress_callback=None,
@@ -948,13 +951,9 @@ async def run_all_games(
     all_logs = []
     
     for game in GAMES:
-        game_id = game["id"]
-        parallel_count = parallel_configs.get(game_id, DEFAULT_PARALLEL)
-        
-        if parallel_count <= 0:
-            if progress_callback:
-                progress_callback(f"⏭️ Skipping {game['name']} (0 parallel count)")
-            continue
+        log_msg = f"🎮 Processing {game['name']} with {parallel_count} parallel"
+        if progress_callback:
+            progress_callback(log_msg)
         
         coins, logs = await parallel_game_exploit(
             client, game, parallel_count, start_sleep, burst_delay, progress_callback
@@ -1034,12 +1033,12 @@ def generate_account_name(user_id: int) -> str:
 
 def load_allowed_users() -> set:
     if not os.path.exists(ALLOWED_USERS_FILE):
-        return {OWNER_ID}
+        return set(OWNER_IDS)
     try:
         with open(ALLOWED_USERS_FILE, "r") as f:
             return set(json.load(f))
     except:
-        return {OWNER_ID}
+        return set(OWNER_IDS)
 
 def save_allowed_users(users: set):
     with open(ALLOWED_USERS_FILE, "w") as f:
@@ -1055,7 +1054,7 @@ def grant_access(user_id: int):
     save_allowed_users(ALLOWED_USERS)
 
 def revoke_access(user_id: int):
-    if user_id != OWNER_ID:
+    if user_id not in OWNER_IDS:  # can't revoke an owner
         ALLOWED_USERS.discard(user_id)
         save_allowed_users(ALLOWED_USERS)
 
@@ -1122,22 +1121,6 @@ class ShopsyBot:
         )
         self.app.add_handler(delete_conv_handler)
         
-        # Concurrency conversation handler
-        concurrency_conv_handler = ConversationHandler(
-            entry_points=[
-                CallbackQueryHandler(self.play_concurrency_input, pattern="^concurrency_"),
-            ],
-            states={
-                PLAY_CONCURRENCY: [MessageHandler(filters.TEXT & ~filters.COMMAND, self.play_concurrency)],
-            },
-            fallbacks=[
-                CommandHandler("cancel", self.cancel),
-                CallbackQueryHandler(self.cancel_callback, pattern="^cancel$"),
-            ],
-            allow_reentry=True,
-        )
-        self.app.add_handler(concurrency_conv_handler)
-        
         # Command handlers
         self.app.add_handler(CommandHandler("start", self.start))
         self.app.add_handler(CommandHandler("grant", self.grant_command))
@@ -1167,7 +1150,7 @@ class ShopsyBot:
     async def show_main_menu(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         menu_text = (
             "🏠 *Shopsy Bot - Main Menu*\n\n"
-            "⚡ Parallel exploit with 200+ concurrent games!\n"
+            "⚡ Parallel exploit with 10 concurrent games (fixed).\n"
             "🔹 Supports OTP and JSON login\n"
             "🗑️ Account deletion available"
         )
@@ -1523,7 +1506,7 @@ class ShopsyBot:
                 await query.answer("Account not found.")
     
     # ============================================================
-    # PLAY GAMES
+    # PLAY GAMES - FIXED CONCURRENCY = 10, NO SELECTION
     # ============================================================
     
     async def play_menu(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1545,7 +1528,10 @@ class ShopsyBot:
         keyboard.append([InlineKeyboardButton("🔙 Back", callback_data="main_menu")])
         
         await query.edit_message_text(
-            "🎮 *Select Account to Play*", parse_mode=ParseMode.MARKDOWN, reply_markup=InlineKeyboardMarkup(keyboard)
+            "🎮 *Select Account to Play*\n\n"
+            "Concurrency is fixed at **10** parallel sessions per game.",
+            parse_mode=ParseMode.MARKDOWN,
+            reply_markup=InlineKeyboardMarkup(keyboard)
         )
     
     async def play_account_select(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1564,7 +1550,8 @@ class ShopsyBot:
             keyboard.append([InlineKeyboardButton("🔙 Back", callback_data="play_menu")])
             
             await query.edit_message_text(
-                "🎮 *Select a Game*\n\nChoose which game to exploit:",
+                "🎮 *Select a Game*\n\n"
+                f"Using fixed parallel = **{PARALLEL}** for all games.",
                 parse_mode=ParseMode.MARKDOWN,
                 reply_markup=InlineKeyboardMarkup(keyboard)
             )
@@ -1583,77 +1570,15 @@ class ShopsyBot:
                 context.user_data["game_choice"] = "single"
                 context.user_data["game_id"] = game_id
             
-            await self.show_concurrency_options(update, context)
-    
-    async def show_concurrency_options(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        keyboard = [
-            [InlineKeyboardButton("🔥 50 (Default)", callback_data="concurrency_50")],
-            [InlineKeyboardButton("⚡ 100", callback_data="concurrency_100")],
-            [InlineKeyboardButton("💀 200", callback_data="concurrency_200")],
-            [InlineKeyboardButton("☠️ 500", callback_data="concurrency_500")],
-            [InlineKeyboardButton("🎯 Custom", callback_data="concurrency_custom")],
-            [InlineKeyboardButton("🔙 Back", callback_data="play_menu")],
-        ]
-        
-        text = (
-            "⚙️ *Select Concurrency Level*\n\n"
-            "How many parallel sessions to run?\n\n"
-            "• 50: Safe & recommended\n"
-            "• 100: Aggressive\n"
-            "• 200+: Extreme (may get rate-limited)\n\n"
-            "⚠️ Higher numbers = more coins but higher risk"
-        )
-        
-        if update.callback_query:
-            await update.callback_query.edit_message_text(
-                text, parse_mode=ParseMode.MARKDOWN, reply_markup=InlineKeyboardMarkup(keyboard)
-            )
-        else:
-            await update.message.reply_text(
-                text, parse_mode=ParseMode.MARKDOWN, reply_markup=InlineKeyboardMarkup(keyboard)
-            )
-    
-    async def play_concurrency_input(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        query = update.callback_query
-        await query.answer()
-        data = query.data
-        
-        if data == "concurrency_custom":
-            await query.edit_message_text(
-                "✏️ Enter custom concurrency number (10-1000):",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Cancel", callback_data="play_menu")]]),
-            )
-            return PLAY_CONCURRENCY
-        
-        try:
-            concurrency = int(data.replace("concurrency_", ""))
-            context.user_data["concurrency"] = concurrency
+            # Immediately start the game run with fixed concurrency
             await self.start_game_run(update, context)
-            return ConversationHandler.END
-        except ValueError:
-            await query.edit_message_text("❌ Invalid concurrency value.")
-            return PLAY_CONCURRENCY
-    
-    async def play_concurrency(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        try:
-            concurrency = int(update.message.text.strip())
-            if concurrency < 10 or concurrency > 1000:
-                await update.message.reply_text("❌ Please enter a number between 10 and 1000.")
-                return PLAY_CONCURRENCY
-        except ValueError:
-            await update.message.reply_text("❌ Please enter a valid number.")
-            return PLAY_CONCURRENCY
-        
-        context.user_data["concurrency"] = concurrency
-        await self.start_game_run(update, context)
-        return ConversationHandler.END
     
     async def start_game_run(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         user_id = update.effective_user.id
         account_name = context.user_data.get("selected_account")
         game_choice = context.user_data.get("game_choice", "single")
         game_id = context.user_data.get("game_id")
-        concurrency = context.user_data.get("concurrency", DEFAULT_PARALLEL)
+        concurrency = PARALLEL  # fixed
         
         if not account_name:
             if update.callback_query:
@@ -1677,7 +1602,7 @@ class ShopsyBot:
                 f"🎮 *Starting Game Run*\n\n"
                 f"📱 Account: `{account_name}`\n"
                 f"🎯 Game: {game_name}\n"
-                f"⚡ Concurrency: {concurrency}\n\n"
+                f"⚡ Concurrency: **{concurrency}** (fixed)\n\n"
                 f"⏳ Running... This will take a few minutes.",
                 parse_mode=ParseMode.MARKDOWN
             )
@@ -1687,7 +1612,7 @@ class ShopsyBot:
                 f"🎮 *Starting Game Run*\n\n"
                 f"📱 Account: `{account_name}`\n"
                 f"🎯 Game: {game_name}\n"
-                f"⚡ Concurrency: {concurrency}\n\n"
+                f"⚡ Concurrency: **{concurrency}** (fixed)\n\n"
                 f"⏳ Running...",
                 parse_mode=ParseMode.MARKDOWN
             )
@@ -1720,13 +1645,13 @@ class ShopsyBot:
                     total_coins += coins
                     all_logs.extend(logs)
                 else:
-                    parallel_configs = {game["id"]: concurrency for game in GAMES}
-                    coins, logs = await run_all_games(client, parallel_configs, 0.0, 0.0, progress_callback)
+                    # All games – each with the same concurrency
+                    coins, logs = await run_all_games(client, concurrency, 0.0, 0.0, progress_callback)
                     total_coins += coins
                     all_logs.extend(logs)
                 
-                progress_callback("💰 Running Gullak exploit...")
-                gullak_coins, gullak_logs = await parallel_gullak_exploit(client, 10, progress_callback)
+                progress_callback("💰 Running Gullak exploit with same concurrency...")
+                gullak_coins, gullak_logs = await parallel_gullak_exploit(client, concurrency, progress_callback)
                 total_coins += gullak_coins
                 all_logs.extend(gullak_logs)
                 
@@ -2045,8 +1970,8 @@ class ShopsyBot:
     # ============================================================
     
     async def grant_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        if update.effective_user.id != OWNER_ID:
-            await update.message.reply_text("❌ Only the owner can grant access.")
+        if update.effective_user.id not in OWNER_IDS:
+            await update.message.reply_text("❌ Only owners can grant access.")
             return
         try:
             target_id = int(context.args[0])
@@ -2057,8 +1982,8 @@ class ShopsyBot:
         await update.message.reply_text(f"✅ User {target_id} granted access.")
     
     async def revoke_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        if update.effective_user.id != OWNER_ID:
-            await update.message.reply_text("❌ Only the owner can revoke access.")
+        if update.effective_user.id not in OWNER_IDS:
+            await update.message.reply_text("❌ Only owners can revoke access.")
             return
         try:
             target_id = int(context.args[0])
@@ -2081,10 +2006,11 @@ def main():
     app = bot.build_app()
     
     print("=" * 56)
-    print("  SHOPSY TELEGRAM BOT - COMPLETE")
+    print("  SHOPSY TELEGRAM BOT - FIXED CONCURRENCY = 10")
     print("=" * 56)
-    print(f"👤 Owner ID: {OWNER_ID}")
+    print(f"👤 Owners: {', '.join(str(oid) for oid in OWNER_IDS)}")
     print(f"📁 Data directory: {DATA_DIR}")
+    print(f"⚡ Parallel fixed at: {PARALLEL}")
     print("=" * 56)
     print("Bot is running...")
     
