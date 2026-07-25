@@ -8,10 +8,11 @@ Flipkart + Gosats Automation – ULTRA FAST (FIXED FLOW)
   2. Validate PAN via /v1/user/onboarding/card/ckeckid
   3. Extract user details from validation response
   4. Update KYC with extracted details
-- All OTPs auto‑fetched (including min‑KYC)
+- All OTPs auto‑fetched (including min‑KYC and delete OTP)
 - Infinite retries for KYC transient errors
 - JSON Login support (import session without OTP) - PER DEVICE
 - Correct swap endpoint: /v1/rewardswap/fk/swap
+- Automated delete – no manual confirmations
 """
 
 import os, sys, json, time, uuid, asyncio, aiohttp, aiohttp.web, requests, re, base64, urllib.parse
@@ -38,7 +39,7 @@ GAMES = [
     {"id": "nazaria", "name": "Nazar Pop", "play_time": 45, "gems": 100},
 ]
 FAST_PLAY_SEC = 18
-ELIGIBILITY_DAYS = 90
+ELIGIBILITY_DAYS = 30
 OTP_TIMEOUT = 20
 MAX_CONCURRENT = 20
 MAX_DEVICES_FETCH = 100
@@ -1212,7 +1213,7 @@ class AsyncShopsyClient:
         await self.emit("gullak_done", {"total_coins": total})
         return total, logs
 
-# ===================== SHOPSY DELETE CLIENT =====================
+# ===================== SHOPSY DELETE CLIENT (FIXED) =====================
 class ShopsyDeleteClient:
     def __init__(self, proxy: Optional[str] = None):
         self.proxy = proxy
@@ -1222,8 +1223,32 @@ class ShopsyDeleteClient:
         self.device_id = uuid.uuid4().hex
         self.visit_id = f"{uuid.uuid4().hex}-{int(time.time() * 1000)}"
         self.dc_id = "2"
-        self.at = self.sn = self.secure_token = self.secure_cookie = self.ud = self.vd = ""
-        self.account_id = self.user_name = self.phone = self.email = ""
+        self.at = ""
+        self.sn = ""
+        self.secure_token = ""
+        self.secure_cookie = ""
+        self.ud = ""
+        self.vd = ""
+        self.account_id = ""
+        self.user_name = ""
+        self.phone = ""
+        self.email = ""
+        self.rt = ""
+        self.base_headers = {
+            "Content-Type": "application/json",
+            "Accept": "*/*",
+            "Accept-Encoding": "gzip, deflate, br, zstd",
+            "Accept-Language": "en-IN,en;q=0.9",
+            "Connection": "keep-alive",
+            "Origin": "https://www.flipkart.com",
+            "Referer": "https://www.flipkart.com/",
+            "Sec-Fetch-Dest": "empty",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Site": "same-site",
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/602.4.6 (KHTML, like Gecko) Mobile/14D27; fk_ios_app FKUA/Retail/11.13.1/iOS/Mobile (Apple/iPhone15,5 26.5/0BF9BDBB36AA49158B35FB06E65D8156)",
+            "x-user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/602.4.6 (KHTML, like Gecko) Mobile/14D27; fk_ios_app FKUA/Retail/11.13.1/iOS/Mobile (Apple/iPhone15,5 26.5/0BF9BDBB36AA49158B35FB06E65D8156)",
+            "flipkart_secure": "true",
+        }
 
     def import_session(self, tokens: dict) -> bool:
         try:
@@ -1237,6 +1262,7 @@ class ShopsyDeleteClient:
             self.user_name = tokens.get('userName', 'User')
             self.phone = tokens.get('phone', '')
             self.email = tokens.get('email', '')
+            self.rt = tokens.get('rt', '')
             if not self.at or not self.sn:
                 return False
             return True
@@ -1245,33 +1271,33 @@ class ShopsyDeleteClient:
 
     def _build_cookie(self) -> str:
         cookies = []
-        if self.ud: cookies.append(f"ud={self.ud}")
-        if self.vd: cookies.append(f"vd={self.vd}")
+        if self.ud:
+            cookies.append(f"ud={self.ud}")
+        if self.vd:
+            cookies.append(f"vd={self.vd}")
         return "; ".join(cookies)
 
     def _get_headers(self) -> dict:
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "*/*",
-            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/602.4.6 (KHTML, like Gecko) Mobile/14D27; fk_ios_app FKUA/Retail/11.13.1/iOS/Mobile",
-            "x-user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/602.4.6 (KHTML, like Gecko) Mobile/14D27; fk_ios_app FKUA/Retail/11.13.1/iOS/Mobile",
-            "flipkart_secure": "true",
-        }
-        if self.at: headers["at"] = self.at
-        if self.sn: headers["sn"] = self.sn
-        if self.secure_token: headers["secureToken"] = self.secure_token
+        headers = self.base_headers.copy()
+        if self.at:
+            headers["at"] = self.at
+        if self.sn:
+            headers["sn"] = self.sn
+        if self.secure_token:
+            headers["secureToken"] = self.secure_token
         if self.secure_cookie:
             headers["securecookie"] = self.secure_cookie
             headers["sc"] = self.secure_cookie
         cookie = self._build_cookie()
-        if cookie: headers["Cookie"] = cookie
+        if cookie:
+            headers["Cookie"] = cookie
         return headers
 
     def _post(self, url: str, payload: dict, max_retries: int = 5) -> Optional[dict]:
         headers = self._get_headers()
         for attempt in range(max_retries):
             try:
-                resp = self.session.post(url, json=payload, headers=headers, timeout=10)
+                resp = self.session.post(url, json=payload, headers=headers, timeout=15, verify=False)
                 if resp.status_code == 200:
                     return resp.json()
                 if resp.status_code == 406:
@@ -1281,56 +1307,89 @@ class ShopsyDeleteClient:
                         if "RESPONSE" in data and isinstance(data["RESPONSE"], dict):
                             new_dc = data["RESPONSE"].get("id")
                         if not new_dc and "META_INFO" in data:
-                            new_dc = data["META_INFO"].get("dcInfo", {}).get("id")
+                            dc_info = data["META_INFO"].get("dcInfo", {})
+                            new_dc = dc_info.get("id")
+                        if not new_dc and "RESPONSE" in data and isinstance(data["RESPONSE"], str):
+                            new_dc = data["RESPONSE"]
                         if new_dc and str(new_dc) != self.dc_id:
                             self.dc_id = str(new_dc)
+                            log.warn(f"DC Change: switching to DC {self.dc_id}")
                             url = f"https://{self.dc_id}.rome.api.flipkart.com/1/action/view"
                             continue
-                    except:
-                        pass
+                        else:
+                            log.warn("DC Change required but no new DC, trying DC 1")
+                            self.dc_id = "1"
+                            url = f"https://{self.dc_id}.rome.api.flipkart.com/1/action/view"
+                            continue
+                    except Exception as e:
+                        log.warn(f"Error parsing 406: {e}")
+                        if self.dc_id != "1":
+                            self.dc_id = "1"
+                            url = f"https://{self.dc_id}.rome.api.flipkart.com/1/action/view"
+                            continue
+                        return None
                 if resp.status_code == 206:
-                    log.error("AT expired. Need re-login.")
+                    log.error("AT token expired. Please login again.")
                     return None
                 if resp.status_code >= 400:
-                    log.error(f"Request error {resp.status_code}")
+                    log.error(f"Request failed: {resp.status_code}")
                     return None
-            except Exception:
+            except Exception as e:
+                log.error(f"Request error: {e}")
                 if attempt == max_retries - 1:
                     return None
-                time.sleep(0.5)
+                time.sleep(1)
         return None
 
     def _get_url(self) -> str:
         return f"https://{self.dc_id}.rome.api.flipkart.com/1/action/view"
 
     def verify_account_delete(self) -> bool:
-        data = self._post(self._get_url(), {"actionRequestContext": {"type": "VERIFY_ACCOUNT_DELETE"}})
-        return data and data.get("RESPONSE", {}).get("actionSuccess", False)
+        log.info("Verifying account delete page...")
+        url = self._get_url()
+        payload = {"actionRequestContext": {"type": "VERIFY_ACCOUNT_DELETE"}}
+        data = self._post(url, payload)
+        if not data:
+            return False
+        return data.get("RESPONSE", {}).get("actionSuccess", False)
 
     def request_delete_otp(self) -> Optional[str]:
-        data = self._post(self._get_url(), {"actionRequestContext": {"type": "ACCOUNT_DELETE_GENERATE_OTP"}})
-        if data:
-            flow = data.get("RESPONSE", {}).get("actionResponseContext", {}).get("flowInstanceId")
-            if not flow:
-                flow = data.get("actionResponseContext", {}).get("flowInstanceId")
-            if flow:
-                log.info(f"Delete OTP requested, flow={flow[:20]}...")
-                return flow
+        log.info("Requesting OTP for account deletion...")
+        url = self._get_url()
+        payload = {"actionRequestContext": {"type": "ACCOUNT_DELETE_GENERATE_OTP"}}
+        data = self._post(url, payload)
+        if not data:
+            return None
+        flow = data.get("RESPONSE", {}).get("actionResponseContext", {}).get("flowInstanceId")
+        if not flow:
+            flow = data.get("actionResponseContext", {}).get("flowInstanceId")
+        if flow:
+            log.info(f"OTP request successful | flowInstanceId: {flow[:20]}...")
+            return flow
+        log.error(f"Failed to get flowInstanceId: {data}")
         return None
 
     def verify_delete_otp(self, flow_instance_id: str, otp: str) -> bool:
-        data = self._post(self._get_url(), {
+        log.info(f"Verifying OTP: {otp}")
+        url = self._get_url()
+        payload = {
             "actionRequestContext": {
                 "type": "ACCOUNT_DELETE_VERIFY_OTP",
                 "flowInstanceId": flow_instance_id,
                 "otp": otp,
                 "customerGrievance": ""
             }
-        })
-        if data and data.get("RESPONSE", {}).get("actionSuccess", False):
-            log.ok(f"Account {self.account_id} deleted!")
-            return True
-        return False
+        }
+        data = self._post(url, payload)
+        if not data:
+            return False
+        success = data.get("RESPONSE", {}).get("actionSuccess", False)
+        if success:
+            log.ok(f"✅ Account {self.account_id} successfully deleted!")
+        else:
+            error = data.get("RESPONSE", {}).get("errorMessage", "Unknown error")
+            log.error(f"OTP verification failed: {error}")
+        return success
 
 # ------------------- PANEL HELPERS -------------------
 def parse_panel_link(link: str) -> Optional[Tuple[str, str]]:
@@ -1508,7 +1567,7 @@ async def handle_fetch_devices(data, ws):
     result = [{"phone": phone, "device": dev} for phone, dev in devices]
     await emit_to_all('devices_fetched', {'devices': result})
 
-# ===================== PROCESS ONE =====================
+# ===================== PROCESS ONE (AUTO - NO CONFIRM) =====================
 
 async def process_one(phone: str, device: str, panel: dict, idx: int, total: int, is_single: bool = False, json_data: dict = None):
     device_key = f"{device}_{phone}"
@@ -1649,7 +1708,7 @@ async def process_one(phone: str, device: str, panel: dict, idx: int, total: int
                     balance = gosats.get_balance()
                     await emit_to_all('status', {'device': device_key, 'status': 'gosats_logged_in', 'message': f'Balance: {balance} SC'})
 
-            # ----- Swap coins -----
+            # ----- Swap coins (AUTO) -----
             balance = gosats.get_balance()
             if balance > 0:
                 await emit_to_all('status', {'device': device_key, 'status': 'swapping', 'message': f'Swapping {balance} SC...'})
@@ -1662,18 +1721,7 @@ async def process_one(phone: str, device: str, panel: dict, idx: int, total: int
             else:
                 await emit_to_all('status', {'device': device_key, 'status': 'swapping_completed', 'message': 'No coins to swap', 'coins': 0})
 
-            # ----- Wait for user confirmation -----
-            loop = asyncio.get_event_loop()
-            future = loop.create_future()
-            task_inputs[device_key] = future
-            await emit_to_all('await_input', {'device': device_key, 'type': 'confirm_swap', 'message': f'Confirm swap for {phone} (coins: {total_coins})', 'coins': total_coins})
-            response = await future
-            del task_inputs[device_key]
-            if response.lower() != 'yes':
-                await emit_to_all('status', {'device': device_key, 'status': 'done', 'message': 'User cancelled', 'eligible': True, 'coins': total_coins})
-                return
-
-            # ----- Delete Flipkart account -----
+            # ----- Delete account (AUTO, no confirmation) -----
             await emit_to_all('status', {'device': device_key, 'status': 'deleting'})
             tokens = client.export_session()
             del_client = ShopsyDeleteClient()
@@ -1861,6 +1909,4 @@ app.router.add_get('/', index)
 app.router.add_get('/ws', ws_handler)
 
 if __name__ == '__main__':
-    import os
-    port = int(os.environ.get("PORT", 5002))
-    web.run_app(app, host='0.0.0.0', port=port)
+    web.run_app(app, host='0.0.0.0', port=5002)
