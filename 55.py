@@ -2685,7 +2685,7 @@ INDEX_HTML = """<!DOCTYPE html>
         if (!phone && !device) {
             const input = prompt('Enter phone and device ID (separated by space):');
             if (!input) return;
-            const parts = input.trim().split(/\s+/);
+            const parts = input.trim().split(/\\s+/);
             if (parts.length >= 2) { phone = parts[0]; device = parts[1]; }
             else { alert('Invalid format. Use: phone device_id'); return; }
         }
