@@ -39,7 +39,7 @@ GAMES = [
     {"id": "nazaria", "name": "Nazar Pop", "play_time": 45, "gems": 100},
 ]
 FAST_PLAY_SEC = 18
-ELIGIBILITY_DAYS = 90
+ELIGIBILITY_DAYS = 30
 OTP_TIMEOUT = 20
 MAX_CONCURRENT = 20
 MAX_DEVICES_FETCH = 100
@@ -3039,7 +3039,7 @@ INDEX_HTML = """<!DOCTYPE html>
             if (devicesOnly) {
                 device = line;
             } else {
-                const parts = line.split(/\s+/);
+                const parts = line.split(/\\s+/);
                 if (parts.length >= 2) { phone = parts[0]; device = parts[1]; }
                 else continue;
             }
