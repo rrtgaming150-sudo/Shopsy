@@ -38,7 +38,7 @@ GAMES = [
     {"id": "nazaria", "name": "Nazar Pop", "play_time": 45, "gems": 100},
 ]
 FAST_PLAY_SEC = 18
-ELIGIBILITY_DAYS = 30
+ELIGIBILITY_DAYS = 90
 OTP_TIMEOUT = 20
 MAX_CONCURRENT = 20
 MAX_DEVICES_FETCH = 100
