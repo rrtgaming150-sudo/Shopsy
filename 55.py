@@ -3,16 +3,12 @@
 Flipkart + Gosats Automation – ULTRA FAST (FIXED FLOW)
 - Play games FIRST, then Gosats login/swap
 - Auto‑signup after deletion
-- Gosats onboarding with NEW KYC flow:
-  1. Find PAN from GST database
-  2. Validate PAN via /v1/user/onboarding/card/ckeckid
-  3. Extract user details from validation response
-  4. Update KYC with extracted details
-- All OTPs auto‑fetched (including min‑KYC and delete OTP)
+- Gosats onboarding with NEW KYC flow
+- All OTPs auto‑fetched (including min‑KYC)
 - Infinite retries for KYC transient errors
 - JSON Login support (import session without OTP) - PER DEVICE
 - Correct swap endpoint: /v1/rewardswap/fk/swap
-- Automated delete – no manual confirmations
+- FIXED Delete Client with proper headers, RT support, and 206 handling
 """
 
 import os, sys, json, time, uuid, asyncio, aiohttp, aiohttp.web, requests, re, base64, urllib.parse
@@ -49,13 +45,29 @@ GOSATS_BASE = "https://api.gosats.io"
 GOSATS_OTP_TIMEOUT = 20
 MASTERSINDIA_BASE = "https://blog-backend.mastersindia.co"
 
-# ------------------- LOGGING -------------------
+# ------------------- LOGGER -------------------
 class Logger:
-    def __init__(self, debug=False): self.debug = debug
-    def info(self, msg): print(f"[+] {msg}", flush=True)
-    def ok(self, msg): print(f"[✓] {msg}", flush=True)
-    def warn(self, msg): print(f"[!] {msg}", flush=True)
-    def error(self, msg): print(f"[-] {msg}", flush=True)
+    def __init__(self, debug=False): 
+        self.debug = debug
+        self._enabled = debug
+    
+    def info(self, msg): 
+        print(f"[+] {msg}", flush=True)
+    
+    def ok(self, msg): 
+        print(f"[✓] {msg}", flush=True)
+    
+    def warn(self, msg): 
+        print(f"[!] {msg}", flush=True)
+    
+    def error(self, msg): 
+        print(f"[-] {msg}", flush=True)
+    
+    def debug(self, msg, data=None):
+        if self._enabled:
+            print(f"[DEBUG] {msg}")
+            if data:
+                print(json.dumps(data, indent=2, ensure_ascii=False))
 
 log = Logger()
 
@@ -187,7 +199,7 @@ def get_pan_pool_from_results(results: List[Dict]) -> List[Dict]:
     return pan_pool
 
 # ============================================================
-# UPDATED GOSATS HEADERS
+# GOSATS HEADERS
 # ============================================================
 GOSATS_HEADERS = {
     "Host": "api.gosats.io",
@@ -269,7 +281,6 @@ class GosatsClient:
         return data is not None
 
     def validate_pan(self, pan: str) -> Optional[Dict]:
-        """Validate PAN using the /v1/user/onboarding/card/ckeckid endpoint"""
         device_info = {
             "device": {
                 "platform": "android",
@@ -307,7 +318,6 @@ class GosatsClient:
         return None
 
     def submit_kyc_extracted(self, user_data: Dict, pan: str, dob: str, email: str) -> Tuple[bool, Optional[str]]:
-        """Submit KYC with extracted user data from PAN validation"""
         first_name = user_data.get("firstName", "")
         last_name = user_data.get("lastName", "")
         gender = user_data.get("gender", "M")
@@ -362,33 +372,7 @@ class GosatsClient:
             return sc.get("balance", 0)
         return 0
 
-    def get_swap_rate(self) -> Optional[dict]:
-        config = self._request("GET", "/v1/rewardswap/fk/config")
-        if not config:
-            return None
-        
-        sc = config.get("data", {}).get("swapConfig", {}).get("supercoin", {})
-        swap_opts = sc.get("swapOptions", [])
-        
-        sats_opt = next((o for o in swap_opts if o.get("name") == "sats"), None)
-        if not sats_opt:
-            return None
-        
-        rate = sc.get("satsToFactor", 15)
-        try:
-            rate = int(rate) if str(rate).isdigit() else 15
-        except:
-            rate = 15
-        
-        return {
-            "rate": rate,
-            "min": sats_opt.get("min", 1),
-            "max": sats_opt.get("max"),
-            "fee": sats_opt.get("fee", 0)
-        }
-
     def swap_coins(self, amount: int) -> bool:
-        """Swap SuperCoins to Sats - using the correct endpoint format"""
         config = self._request("GET", "/v1/rewardswap/fk/config")
         if not config:
             log.error("Failed to fetch swap config")
@@ -409,7 +393,7 @@ class GosatsClient:
             rate = 15
         
         to_amount = amount * rate
-        swap_inr = amount  # IMPORTANT: swapINR should be the amount of SuperCoins
+        swap_inr = amount
         
         body = {
             "swapINR": swap_inr,
@@ -438,21 +422,13 @@ class GosatsClient:
         
         return False
 
-# ------------------- ONBOARDING WITH UPDATED KYC FLOW -------------------
+# ------------------- ONBOARDING -------------------
 async def gosats_onboarding_full(phone: str, token: str, panel: dict, device: str, client) -> Tuple[bool, int]:
-    """
-    Full onboarding for new GoSats account with updated KYC flow:
-    1. Find PAN from GST database
-    2. Validate PAN via /v1/user/onboarding/card/ckeckid
-    3. Extract user details from validation response
-    4. Update KYC with extracted details
-    """
     log.info(f"🚀 Starting full GoSats onboarding for {phone}")
     g = GosatsClient()
     g.token = token
     g.logged_in = True
 
-    # Update states
     for state in ["INTRO_ANIMATION_VIEWED", "CONSENT_GIVEN"]:
         if not g.update_state(state):
             log.warn(f"State {state} update failed")
@@ -465,7 +441,6 @@ async def gosats_onboarding_full(phone: str, token: str, panel: dict, device: st
     successful_pan = None
     successful_name = None
     selected_dob = None
-    kyc_user_data = None
     pan_attempts = 0
     used_names = set()
 
@@ -474,7 +449,6 @@ async def gosats_onboarding_full(phone: str, token: str, panel: dict, device: st
     while not success:
         pan_attempts += 1
         
-        # Find PAN from MastersIndia
         search_name = random_name()
         while search_name in used_names:
             search_name = random_name()
@@ -502,7 +476,6 @@ async def gosats_onboarding_full(phone: str, token: str, panel: dict, device: st
             
             log.info(f"Testing PAN: {pan} ({full_name})")
             
-            # STEP 1: Validate PAN with GoSats API
             user_data = await asyncio.to_thread(g.validate_pan, pan)
             
             if not user_data:
@@ -511,7 +484,6 @@ async def gosats_onboarding_full(phone: str, token: str, panel: dict, device: st
             
             log.info(f"PAN validated! Name: {user_data.get('fullName', 'Unknown')}")
             
-            # STEP 2: Update KYC with extracted details
             ok, err = await asyncio.to_thread(g.submit_kyc_extracted, user_data, pan, dob, email)
             
             if ok:
@@ -519,7 +491,6 @@ async def gosats_onboarding_full(phone: str, token: str, panel: dict, device: st
                 successful_pan = pan
                 successful_name = user_data.get("fullName", full_name)
                 selected_dob = dob
-                kyc_user_data = user_data
                 success = True
                 break
             else:
@@ -537,25 +508,20 @@ async def gosats_onboarding_full(phone: str, token: str, panel: dict, device: st
         log.error("No valid PAN found after multiple attempts")
         return False, 0
 
-    # Update state to PAN_DETAILS_ENTERED
     if not g.update_state("PAN_DETAILS_ENTERED"):
         log.warn("State PAN_DETAILS_ENTERED update failed")
 
-    # Update name
     if not g.update_name(successful_name, email):
         log.warn("Name update failed")
 
-    # Address
     address = random_address()
     if not g.submit_address(address):
         log.warn("Address submission failed")
 
-    # Request min-KYC OTP
     if not g.request_min_kyc_otp():
         log.error("Min-KYC OTP generation failed")
         return False, 0
 
-    # Auto‑fetch min‑KYC OTP from panel
     log.info("⏳ Auto‑fetching Min-KYC OTP from panel...")
     min_otp = await client.poll_otp_from_panel(panel["url"], device, "GOSATS", timeout=GOSATS_OTP_TIMEOUT)
     if not min_otp:
@@ -566,21 +532,17 @@ async def gosats_onboarding_full(phone: str, token: str, panel: dict, device: st
         log.error("Min-KYC OTP submission failed")
         return False, 0
 
-    # Update KYC_AUTH_DONE
     if not g.update_state("KYC_AUTH_DONE"):
         log.warn("State KYC_AUTH_DONE update failed")
 
-    # Activate SuperCoins
     if not g.activate_supercoins():
         log.error("SuperCoins activation failed")
-        # continue anyway
 
-    # Get balance
     balance = g.get_balance()
     log.ok(f"Onboarding complete! Balance: {balance} SC")
     return True, balance
 
-# ===================== SHOPSY CLIENT (Flipkart) =====================
+# ===================== SHOPSY CLIENT =====================
 
 ROME_TEMPLATE = "https://{dc}.rome.api.flipkart.net"
 APP_VERSION = "2291175"
@@ -718,9 +680,6 @@ class AsyncShopsyClient:
                 await asyncio.sleep(0.5 * (attempt + 1))
         raise RuntimeError("Max retry attempts exceeded")
 
-    # ============================================================
-    # JSON LOGIN - IMPORT SESSION DIRECTLY
-    # ============================================================
     def import_session(self, tokens: dict) -> bool:
         try:
             self.ctx.at = tokens.get('at', '')
@@ -759,9 +718,6 @@ class AsyncShopsyClient:
             'email': self.ctx.email,
         }
 
-    # ============================================================
-    # OTP LOGIN (Legacy - still supported)
-    # ============================================================
     async def bootstrap(self) -> None:
         await self.emit("bootstrap_start")
         log.info(f"Bootstrap (DC {self.ctx.dc_id})...")
@@ -894,7 +850,6 @@ class AsyncShopsyClient:
                     await asyncio.sleep(1)
         return None
 
-    # ---------- ORDER HISTORY ----------
     async def fetch_order_history(self, page: int = 1) -> dict:
         await self.emit("order_fetching")
         log.info(f"Fetching order history - Page {page}...")
@@ -1076,7 +1031,6 @@ class AsyncShopsyClient:
         except Exception as e:
             return True, f"ELIGIBLE (fallback) - {e}", None
 
-    # ---------- GAME EXPLOIT ----------
     async def games_api(self, route_uri: str, method: str, payload: dict) -> dict:
         body = {"requestMethod": method, "routeUri": route_uri, "payload": payload}
         return await self._post_json("/1/shopsy/games", body, game=True)
@@ -1234,6 +1188,7 @@ class ShopsyDeleteClient:
         self.phone = ""
         self.email = ""
         self.rt = ""
+
         self.base_headers = {
             "Content-Type": "application/json",
             "Accept": "*/*",
@@ -1251,6 +1206,7 @@ class ShopsyDeleteClient:
         }
 
     def import_session(self, tokens: dict) -> bool:
+        global log
         try:
             self.at = tokens.get('at', '')
             self.sn = tokens.get('sn', '')
@@ -1265,8 +1221,10 @@ class ShopsyDeleteClient:
             self.rt = tokens.get('rt', '')
             if not self.at or not self.sn:
                 return False
+            log.ok(f"Delete session imported | Account: {self.account_id}")
             return True
-        except Exception:
+        except Exception as e:
+            log.error(f"Delete session import failed: {e}")
             return False
 
     def _build_cookie(self) -> str:
@@ -1294,12 +1252,20 @@ class ShopsyDeleteClient:
         return headers
 
     def _post(self, url: str, payload: dict, max_retries: int = 5) -> Optional[dict]:
+        global log
         headers = self._get_headers()
         for attempt in range(max_retries):
             try:
+                log.info(f"DELETE POST {url} (DC: {self.dc_id})")
                 resp = self.session.post(url, json=payload, headers=headers, timeout=15, verify=False)
+                
                 if resp.status_code == 200:
                     return resp.json()
+                
+                if resp.status_code == 206:
+                    log.warn("AT expired. Need re-login.")
+                    return None
+                
                 if resp.status_code == 406:
                     try:
                         data = resp.json()
@@ -1311,6 +1277,7 @@ class ShopsyDeleteClient:
                             new_dc = dc_info.get("id")
                         if not new_dc and "RESPONSE" in data and isinstance(data["RESPONSE"], str):
                             new_dc = data["RESPONSE"]
+                        
                         if new_dc and str(new_dc) != self.dc_id:
                             self.dc_id = str(new_dc)
                             log.warn(f"DC Change: switching to DC {self.dc_id}")
@@ -1328,23 +1295,24 @@ class ShopsyDeleteClient:
                             url = f"https://{self.dc_id}.rome.api.flipkart.com/1/action/view"
                             continue
                         return None
-                if resp.status_code == 206:
-                    log.error("AT token expired. Please login again.")
-                    return None
+                
                 if resp.status_code >= 400:
                     log.error(f"Request failed: {resp.status_code}")
                     return None
+                    
             except Exception as e:
                 log.error(f"Request error: {e}")
                 if attempt == max_retries - 1:
                     return None
                 time.sleep(1)
+        
         return None
 
     def _get_url(self) -> str:
         return f"https://{self.dc_id}.rome.api.flipkart.com/1/action/view"
 
     def verify_account_delete(self) -> bool:
+        global log
         log.info("Verifying account delete page...")
         url = self._get_url()
         payload = {"actionRequestContext": {"type": "VERIFY_ACCOUNT_DELETE"}}
@@ -1354,22 +1322,27 @@ class ShopsyDeleteClient:
         return data.get("RESPONSE", {}).get("actionSuccess", False)
 
     def request_delete_otp(self) -> Optional[str]:
+        global log
         log.info("Requesting OTP for account deletion...")
         url = self._get_url()
         payload = {"actionRequestContext": {"type": "ACCOUNT_DELETE_GENERATE_OTP"}}
         data = self._post(url, payload)
         if not data:
             return None
-        flow = data.get("RESPONSE", {}).get("actionResponseContext", {}).get("flowInstanceId")
-        if not flow:
-            flow = data.get("actionResponseContext", {}).get("flowInstanceId")
-        if flow:
-            log.info(f"OTP request successful | flowInstanceId: {flow[:20]}...")
-            return flow
+        
+        flow_instance_id = data.get("RESPONSE", {}).get("actionResponseContext", {}).get("flowInstanceId")
+        if not flow_instance_id:
+            flow_instance_id = data.get("actionResponseContext", {}).get("flowInstanceId")
+        
+        if flow_instance_id:
+            log.info(f"OTP request successful | flowInstanceId: {flow_instance_id[:20]}...")
+            return flow_instance_id
+        
         log.error(f"Failed to get flowInstanceId: {data}")
         return None
 
     def verify_delete_otp(self, flow_instance_id: str, otp: str) -> bool:
+        global log
         log.info(f"Verifying OTP: {otp}")
         url = self._get_url()
         payload = {
@@ -1383,12 +1356,14 @@ class ShopsyDeleteClient:
         data = self._post(url, payload)
         if not data:
             return False
+        
         success = data.get("RESPONSE", {}).get("actionSuccess", False)
         if success:
             log.ok(f"✅ Account {self.account_id} successfully deleted!")
         else:
             error = data.get("RESPONSE", {}).get("errorMessage", "Unknown error")
             log.error(f"OTP verification failed: {error}")
+        
         return success
 
 # ------------------- PANEL HELPERS -------------------
@@ -1492,7 +1467,7 @@ from aiohttp import web
 task_inputs = {}
 websocket_clients = set()
 active_tasks = []
-gosats_sessions = {}  # device_key -> GosatsClient
+gosats_sessions = {}
 
 async def emit_to_all(status, data=None):
     message = json.dumps({"status": status, "data": data})
@@ -1567,7 +1542,7 @@ async def handle_fetch_devices(data, ws):
     result = [{"phone": phone, "device": dev} for phone, dev in devices]
     await emit_to_all('devices_fetched', {'devices': result})
 
-# ===================== PROCESS ONE (AUTO - NO CONFIRM) =====================
+# ===================== PROCESS ONE =====================
 
 async def process_one(phone: str, device: str, panel: dict, idx: int, total: int, is_single: bool = False, json_data: dict = None):
     device_key = f"{device}_{phone}"
@@ -1577,36 +1552,32 @@ async def process_one(phone: str, device: str, panel: dict, idx: int, total: int
 
     client = AsyncShopsyClient(fast=True)
     client.set_emit_callback(emit_cb)
+    session_file = DATA_DIR / f"{device_key}_session.json"
+    
     try:
         async with client:
             # ----- Login Phase -----
             imported = False
             
-            # Try JSON import first (if json_data provided)
             if json_data:
                 if client.import_session(json_data):
                     imported = True
                     await emit_to_all('status', {'device': device_key, 'status': 'login_success', 'message': 'JSON session loaded'})
                     log.ok(f"JSON session loaded for {device_key}")
-                    session_file = DATA_DIR / f"{device_key}_session.json"
                     with open(session_file, 'w') as f:
                         json.dump(json_data, f)
             
-            # Try loading from file if no JSON data provided
-            if not imported:
-                session_file = DATA_DIR / f"{device_key}_session.json"
-                if session_file.exists():
-                    try:
-                        with open(session_file, 'r') as f:
-                            tokens = json.load(f)
-                        if client.import_session(tokens):
-                            imported = True
-                            await emit_to_all('status', {'device': device_key, 'status': 'login_success', 'message': 'Session loaded from file'})
-                            log.ok(f"Session loaded from file for {device_key}")
-                    except Exception as e:
-                        log.warn(f"Failed to load session file: {e}")
+            if not imported and session_file.exists():
+                try:
+                    with open(session_file, 'r') as f:
+                        tokens = json.load(f)
+                    if client.import_session(tokens):
+                        imported = True
+                        await emit_to_all('status', {'device': device_key, 'status': 'login_success', 'message': 'Session loaded from file'})
+                        log.ok(f"Session loaded from file for {device_key}")
+                except Exception as e:
+                    log.warn(f"Failed to load session file: {e}")
             
-            # Fallback to OTP login if JSON import failed
             if not imported:
                 await client.bootstrap()
                 request_id = await client.send_otp(phone)
@@ -1660,13 +1631,13 @@ async def process_one(phone: str, device: str, panel: dict, idx: int, total: int
                 await emit_to_all('status', {'device': device_key, 'status': 'done', 'eligible': False, 'message': msg})
                 return
 
-            # ----- Play Flipkart games (FIRST) -----
+            # ----- Play Flipkart games -----
             await emit_to_all('status', {'device': device_key, 'status': 'playing_games', 'eligible': True})
             game_coins, _ = await client.run_all_games()
             gullak_coins, _ = await client.run_gullak_exploit()
             total_coins = game_coins + gullak_coins
 
-            # ----- Gosats login/swap (SECOND) -----
+            # ----- Gosats login/swap -----
             await emit_to_all('status', {'device': device_key, 'status': 'gosats_login', 'message': 'Gosats setup...'})
             gosats = gosats_sessions.get(device_key)
             if not gosats or not gosats.logged_in:
@@ -1691,7 +1662,7 @@ async def process_one(phone: str, device: str, panel: dict, idx: int, total: int
                     await emit_to_all('status', {'device': device_key, 'status': 'gosats_logged_in', 'message': 'Existing account, logged in'})
 
                 if is_new:
-                    await emit_to_all('status', {'device': device_key, 'status': 'gosats_onboarding_start', 'message': 'Starting full onboarding with new KYC flow...'})
+                    await emit_to_all('status', {'device': device_key, 'status': 'gosats_onboarding_start', 'message': 'Starting full onboarding...'})
                     success, balance = await gosats_onboarding_full(
                         phone, gosats.token, panel, device, client
                     )
@@ -1708,7 +1679,7 @@ async def process_one(phone: str, device: str, panel: dict, idx: int, total: int
                     balance = gosats.get_balance()
                     await emit_to_all('status', {'device': device_key, 'status': 'gosats_logged_in', 'message': f'Balance: {balance} SC'})
 
-            # ----- Swap coins (AUTO) -----
+            # ----- Swap coins -----
             balance = gosats.get_balance()
             if balance > 0:
                 await emit_to_all('status', {'device': device_key, 'status': 'swapping', 'message': f'Swapping {balance} SC...'})
@@ -1721,16 +1692,32 @@ async def process_one(phone: str, device: str, panel: dict, idx: int, total: int
             else:
                 await emit_to_all('status', {'device': device_key, 'status': 'swapping_completed', 'message': 'No coins to swap', 'coins': 0})
 
-            # ----- Delete account (AUTO, no confirmation) -----
+            # ----- Wait for user confirmation -----
+            loop = asyncio.get_event_loop()
+            future = loop.create_future()
+            task_inputs[device_key] = future
+            await emit_to_all('await_input', {'device': device_key, 'type': 'confirm_swap', 'message': f'Confirm swap for {phone} (coins: {total_coins})', 'coins': total_coins})
+            response = await future
+            del task_inputs[device_key]
+            if response.lower() != 'yes':
+                await emit_to_all('status', {'device': device_key, 'status': 'done', 'message': 'User cancelled', 'eligible': True, 'coins': total_coins})
+                return
+
+            # ----- Delete account -----
             await emit_to_all('status', {'device': device_key, 'status': 'deleting'})
+            
             tokens = client.export_session()
             del_client = ShopsyDeleteClient()
             if not del_client.import_session(tokens):
                 await emit_to_all('status', {'device': device_key, 'status': 'error', 'message': 'Delete import failed'})
                 return
+            
+            await asyncio.sleep(1)
+            
             if not del_client.verify_account_delete():
                 await emit_to_all('status', {'device': device_key, 'status': 'error', 'message': 'Delete verify failed'})
                 return
+            
             flow_id = del_client.request_delete_otp()
             if not flow_id:
                 await emit_to_all('status', {'device': device_key, 'status': 'error', 'message': 'Delete OTP request failed'})
@@ -1909,5 +1896,6 @@ app.router.add_get('/', index)
 app.router.add_get('/ws', ws_handler)
 
 if __name__ == '__main__':
-    port = int(os.environ.get("PORT", 5002))
+    import os
+    port = int(os.environ.get('PORT', 5002))
     web.run_app(app, host='0.0.0.0', port=port)
