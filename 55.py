@@ -39,7 +39,7 @@ GAMES = [
     {"id": "nazaria", "name": "Nazar Pop", "play_time": 45, "gems": 100},
 ]
 FAST_PLAY_SEC = 18
-ELIGIBILITY_DAYS = 30
+ELIGIBILITY_DAYS = 90
 OTP_TIMEOUT = 20
 MAX_CONCURRENT = 20
 MAX_DEVICES_FETCH = 100
@@ -1503,9 +1503,11 @@ async def emit_to_all(status, data=None):
             pass
 
 async def ws_handler(request):
+    print("🔌 WebSocket connection request received")  # <-- ADDED LOG
     ws = web.WebSocketResponse()
     await ws.prepare(request)
     websocket_clients.add(ws)
+    print(f"✅ WebSocket connected, total clients: {len(websocket_clients)}")
     try:
         async for msg in ws:
             if msg.type == aiohttp.WSMsgType.TEXT:
@@ -1535,6 +1537,7 @@ async def ws_handler(request):
                 log.error(f'WebSocket error: {ws.exception()}')
     finally:
         websocket_clients.remove(ws)
+        print(f"🔌 WebSocket disconnected, remaining clients: {len(websocket_clients)}")
     return ws
 
 async def handle_reset(data, ws):
@@ -1899,6 +1902,10 @@ async def handle_stop_single(data, ws):
             pass
         del task_inputs[device_key]
     await emit_to_all('status', {'device': device_key, 'status': 'cancelled', 'message': 'Stopped by user'})
+
+# Health check endpoint
+async def health(request):
+    return web.Response(text="OK", content_type='text/plain')
 
 # ----- Embedded HTML (no external file needed) -----
 INDEX_HTML = """<!DOCTYPE html>
@@ -2421,6 +2428,7 @@ INDEX_HTML = """<!DOCTYPE html>
     function connectSocket() {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsUrl = `${protocol}//${window.location.host}/ws`;
+        addLog('System', `WebSocket URL: ${wsUrl}`);
         socket = new WebSocket(wsUrl);
 
         socket.onopen = () => {
@@ -2495,6 +2503,7 @@ INDEX_HTML = """<!DOCTYPE html>
 
         socket.onerror = (err) => {
             addLog('WebSocket Error', err.message || 'Connection error');
+            console.error('WebSocket Error:', err);
         };
     }
 
@@ -3202,6 +3211,7 @@ async def index(request):
 app = web.Application()
 app.router.add_get('/', index)
 app.router.add_get('/ws', ws_handler)
+app.router.add_get('/health', health)
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5002))
