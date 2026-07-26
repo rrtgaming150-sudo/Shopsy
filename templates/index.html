@@ -105,6 +105,8 @@
             display: inline-flex;
             align-items: center;
             gap: 6px;
+            justify-content: center;
+            min-width: 70px;
         }
         .btn-primary { background: #ef4444; color: white; }
         .btn-primary:hover { background: #dc2626; transform: translateY(-1px); box-shadow: 0 4px 15px rgba(239,68,68,0.3); }
@@ -120,7 +122,7 @@
         .btn-json:hover { background: #0284c7; transform: translateY(-1px); box-shadow: 0 4px 15px rgba(14,165,233,0.3); }
         .btn-json.active { background: #22c55e; }
         .btn-json.active:hover { background: #16a34a; }
-        .btn-sm { padding: 4px 10px; font-size: 12px; }
+        .btn-sm { padding: 4px 12px; font-size: 12px; min-width: 50px; }
         .btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none !important; }
         
         .mode-select {
@@ -217,8 +219,7 @@
             gap: 6px;
             align-items: center;
             flex: 1;
-            min-width: 130px;
-            position: relative;
+            min-width: 200px;
         }
         .row-card .input-group input {
             background: #1a1a1a;
@@ -228,7 +229,7 @@
             color: white;
             font-size: 12px;
             flex: 1;
-            min-width: 60px;
+            min-width: 100px;
             transition: border-color 0.3s;
         }
         .row-card .input-group input:focus {
@@ -249,21 +250,16 @@
             border-color: #22c55e;
             background: #0a1a0a;
         }
-        .row-card .input-group .verify-container {
-            display: none;
-            gap: 6px;
-            align-items: center;
-            flex: 1;
-        }
-        .row-card .input-group .verify-container .verify-msg {
-            font-size: 11px;
-            color: #ffd700;
+        .row-card .input-group input.json-input-field.invalid-json {
+            border-color: #ef4444;
+            background: #1a0a0a;
         }
         .row-card .actions {
             display: flex;
-            gap: 4px;
+            gap: 6px;
             align-items: center;
         }
+        .row-card .actions .btn { min-width: 44px; padding: 4px 8px; font-size: 12px; }
         .row-card .coins {
             font-weight: 600;
             color: #ffd700;
@@ -399,6 +395,7 @@
             .row-card { padding: 8px 10px; }
             .row-card .phone { min-width: 80px; font-size: 12px; }
             .row-card .device { min-width: 80px; font-size: 10px; }
+            .row-card .input-group { flex-wrap: wrap; }
         }
     </style>
 </head>
@@ -407,7 +404,7 @@
     <div class="header">
         <h1>
             ⛓️ Flipkart + Gosats Automation
-            <span class="badge-version">v2.0</span>
+            <span class="badge-version">v3.1</span>
         </h1>
         <div><span id="connection-status" style="color: #888; font-size: 13px;">● Connecting...</span></div>
     </div>
@@ -431,8 +428,8 @@
             <div class="btn-group">
                 <button class="btn btn-primary" id="startAllBtn" onclick="startAll()">▶ Start All</button>
                 <button class="btn btn-secondary" id="stopAllBtn" onclick="stopAll()" disabled>⏹ Stop</button>
-                <button class="btn btn-success btn-sm" onclick="fetchDevices()">🔄 Fetch Devices</button>
-                <button class="btn btn-secondary btn-sm" onclick="addRow()">➕ Add Row</button>
+                <button class="btn btn-success btn-sm" onclick="fetchDevices()">🔄 Fetch</button>
+                <button class="btn btn-secondary btn-sm" onclick="addRow()">➕ Add</button>
                 <button class="btn btn-secondary btn-sm" onclick="openBulk()">📋 Bulk</button>
                 <button class="btn btn-secondary btn-sm" onclick="removeAllRows()">🗑️ Clear</button>
                 <button class="btn sample-btn btn-sm" onclick="loadSampleRows()">📂 Sample</button>
@@ -446,7 +443,7 @@
                 <label><input type="radio" name="mode" value="full" checked> ⚡ Full</label>
             </div>
             <button class="btn btn-json" id="jsonModeBtn" onclick="toggleJsonMode()">
-                📄 JSON Login
+                📄 Global JSON
             </button>
         </div>
     </div>
@@ -474,11 +471,11 @@
     </div>
 </div>
 
-<!-- JSON Login Modal -->
+<!-- Global JSON Modal -->
 <div class="modal" id="jsonModal">
     <div class="modal-content">
-        <h3>📄 JSON Session Login</h3>
-        <p class="modal-sub">Paste your Shopsy session JSON to login without OTP</p>
+        <h3>📄 Global JSON Session</h3>
+        <p class="modal-sub">Paste JSON session to apply to all devices (overrides per‑device JSON)</p>
         <textarea id="jsonInput" class="json-input" placeholder='{"at": "eyJ...", "sn": "VI...", "accountId": "ACC..."}'></textarea>
         <div id="jsonStatus" class="json-status info">ℹ️ Paste valid JSON session data</div>
         <div style="font-size: 11px; color: #555; margin-top: 6px;">
@@ -486,7 +483,7 @@
         </div>
         <div class="modal-actions">
             <button class="btn btn-secondary" onclick="closeJsonModal()">Cancel</button>
-            <button class="btn btn-json" id="jsonLoginConfirm" onclick="confirmJsonLogin()">🔑 Login</button>
+            <button class="btn btn-json" id="jsonLoginConfirm" onclick="confirmJsonLogin()">🔑 Apply</button>
         </div>
     </div>
 </div>
@@ -502,8 +499,8 @@
     let summary = { total: 0, done: 0, eligible: 0, deleted: 0, error: 0 };
     let pendingInputs = {};
     let runningTasks = new Set();
-    let jsonMode = false; // Toggle for JSON login mode
-    let jsonSessionData = null; // Store the parsed JSON session
+    let globalJsonMode = false;
+    let globalJsonData = null;
 
     const SAMPLE_DEVICES = [
         { phone: '9723259509', device: 'f08d7f90cb359ed7' },
@@ -554,6 +551,7 @@
                 }
                 addLog(data.phone || key, `${data.status}: ${data.message || ''}`);
             } else if (type === 'await_input') {
+                // Still support OTP input if needed (but confirm_swap is removed)
                 const key = data.device;
                 if (!rows[key]) return;
                 showInput(key, data.type, data.message);
@@ -627,36 +625,28 @@
     });
 
     // ============================================================
-    // JSON MODE TOGGLE
+    // GLOBAL JSON MODE
     // ============================================================
     function toggleJsonMode() {
-        if (!jsonMode) {
-            // Enable JSON mode - open modal first
+        if (!globalJsonMode) {
             openJsonModal();
         } else {
-            // Disable JSON mode
-            jsonMode = false;
-            jsonSessionData = null;
+            globalJsonMode = false;
+            globalJsonData = null;
             document.getElementById('jsonModeBtn').classList.remove('active');
-            document.getElementById('jsonModeBtn').textContent = '📄 JSON Login';
-            addLog('System', 'JSON Login mode disabled');
-            
-            // Hide all JSON input fields
+            document.getElementById('jsonModeBtn').textContent = '📄 Global JSON';
+            addLog('System', 'Global JSON mode disabled');
+            // Enable per-row JSON fields
             document.querySelectorAll('.json-input-field').forEach(el => {
-                el.style.display = 'none';
-            });
-            // Show normal inputs
-            document.querySelectorAll('.normal-input').forEach(el => {
-                el.style.display = '';
+                el.disabled = false;
+                el.placeholder = 'Paste JSON session...';
             });
         }
     }
 
     // ============================================================
-    // JSON LOGIN
+    // GLOBAL JSON MODAL
     // ============================================================
-    let jsonLoginPending = null;
-
     function openJsonModal() {
         document.getElementById('jsonModal').classList.add('active');
         document.getElementById('jsonInput').value = '';
@@ -668,7 +658,6 @@
 
     function closeJsonModal() {
         document.getElementById('jsonModal').classList.remove('active');
-        jsonLoginPending = null;
     }
 
     function confirmJsonLogin() {
@@ -709,32 +698,29 @@
                 return;
             }
 
-            // Save JSON data and enable mode
-            jsonSessionData = data;
-            jsonMode = true;
+            globalJsonData = data;
+            globalJsonMode = true;
             document.getElementById('jsonModeBtn').classList.add('active');
-            document.getElementById('jsonModeBtn').textContent = '✅ JSON Active';
+            document.getElementById('jsonModeBtn').textContent = '✅ Global JSON Active';
             
             status.className = 'json-status success';
-            status.textContent = '✅ JSON validated! JSON Login mode activated!';
+            status.textContent = '✅ JSON validated! Global mode active.';
             input.className = 'json-input valid';
             
-            // Show JSON input fields on all rows
+            // Disable per-row JSON fields
             document.querySelectorAll('.json-input-field').forEach(el => {
-                el.style.display = '';
-                el.placeholder = 'JSON loaded ✓';
-                el.value = 'JSON ✓';
                 el.disabled = true;
-                el.classList.add('has-json');
+                el.placeholder = 'Global JSON active';
+                el.value = '';
+                el.classList.remove('has-json', 'invalid-json');
             });
-            // Hide normal inputs
-            document.querySelectorAll('.normal-input').forEach(el => {
-                el.style.display = 'none';
-            });
+            // Clear any per-row jsonData
+            for (const key in rowData) {
+                rowData[key].jsonData = null;
+            }
             
-            addLog('System', 'JSON Login mode activated for all devices');
+            addLog('System', 'Global JSON mode activated');
             
-            // Close modal after short delay
             setTimeout(() => {
                 closeJsonModal();
             }, 1500);
@@ -744,11 +730,9 @@
             status.textContent = `❌ Invalid JSON: ${e.message}`;
             input.className = 'json-input invalid';
             document.getElementById('jsonLoginConfirm').disabled = true;
-            jsonLoginPending = null;
         }
     }
 
-    // Auto-validate on input
     document.getElementById('jsonInput').addEventListener('input', function() {
         const status = document.getElementById('jsonStatus');
         if (this.value.trim()) {
@@ -756,7 +740,7 @@
             try {
                 JSON.parse(text);
                 status.className = 'json-status info';
-                status.textContent = '✅ JSON format looks valid. Click "Login" to confirm.';
+                status.textContent = '✅ JSON format looks valid. Click "Apply" to confirm.';
                 this.className = 'json-input valid';
                 document.getElementById('jsonLoginConfirm').disabled = false;
             } catch (e) {
@@ -772,6 +756,55 @@
             document.getElementById('jsonLoginConfirm').disabled = false;
         }
     });
+
+    // ============================================================
+    // PER-ROW JSON
+    // ============================================================
+    function validatePerRowJson(key) {
+        const input = document.getElementById(`jsoninput-${key}`);
+        if (!input) return;
+        const text = input.value.trim();
+        const row = rowData[key];
+        if (!row) return;
+
+        if (!text) {
+            row.jsonData = null;
+            input.classList.remove('has-json', 'invalid-json');
+            input.placeholder = 'Paste JSON session...';
+            return;
+        }
+
+        try {
+            const data = JSON.parse(text);
+            // Basic validation
+            if (data.at && data.sn && data.accountId) {
+                row.jsonData = data;
+                input.classList.add('has-json');
+                input.classList.remove('invalid-json');
+                input.placeholder = '✅ JSON loaded';
+            } else {
+                row.jsonData = null;
+                input.classList.remove('has-json');
+                input.classList.add('invalid-json');
+                input.placeholder = '❌ Missing fields';
+            }
+        } catch (e) {
+            row.jsonData = null;
+            input.classList.remove('has-json');
+            input.classList.add('invalid-json');
+            input.placeholder = '❌ Invalid JSON';
+        }
+    }
+
+    function clearPerRowJson(key) {
+        const input = document.getElementById(`jsoninput-${key}`);
+        if (!input) return;
+        input.value = '';
+        if (rowData[key]) rowData[key].jsonData = null;
+        input.classList.remove('has-json', 'invalid-json');
+        input.placeholder = 'Paste JSON session...';
+        addLog('System', `Cleared JSON for ${key}`);
+    }
 
     // ============================================================
     // ROW OPERATIONS
@@ -796,23 +829,16 @@
         row.className = 'row-card';
         row.dataset.key = key;
         
-        const jsonDisplay = jsonMode ? '' : 'display:none;';
-        const normalDisplay = jsonMode ? 'display:none;' : '';
+        const jsonDisabled = globalJsonMode ? 'disabled' : '';
+        const jsonPlaceholder = globalJsonMode ? 'Global JSON active' : 'Paste JSON session...';
         
         row.innerHTML = `
             <span class="phone">📱 ${phone}</span>
             <span class="device">🖥️ ${device}</span>
             <span class="status"><span class="badge badge-idle">⏸️ Idle</span></span>
             <div class="input-group">
-                <!-- Normal input (OTP, etc) -->
-                <input type="text" class="normal-input" id="input-${key}" placeholder="Input" style="${normalDisplay}" disabled>
-                <!-- JSON input field -->
-                <input type="text" class="json-input-field" id="jsoninput-${key}" placeholder="JSON ✓" style="${jsonDisplay}" disabled value="${jsonMode ? 'JSON ✓' : ''}">
-                <button class="btn btn-primary btn-sm send-btn" id="send-${key}" onclick="sendInput('${key}')" disabled>Send</button>
-                <span class="verify-container" id="verify-container-${key}">
-                    <span class="verify-msg" id="verify-msg-${key}"></span>
-                    <button class="btn btn-success btn-sm verify-btn" id="verify-btn-${key}" onclick="verifySwap('${key}')" style="display:none;">✅ Verify</button>
-                </span>
+                <input type="text" class="json-input-field" id="jsoninput-${key}" placeholder="${jsonPlaceholder}" ${jsonDisabled}>
+                <button class="btn btn-sm btn-danger" onclick="clearPerRowJson('${key}')" ${jsonDisabled ? 'disabled' : ''}>✕ Clear</button>
             </div>
             <span class="coins">—</span>
             <span class="eligible">—</span>
@@ -823,10 +849,18 @@
         `;
         container.appendChild(row);
         rows[key] = row;
-        rowData[key] = { phone, device, status: 'idle', eligible: false, coins: 0, message: '', deleted: false };
+        rowData[key] = { phone, device, status: 'idle', eligible: false, coins: 0, message: '', deleted: false, jsonData: null };
         summary.total++;
         updateSummary();
         addLog(phone, `Row added (${device})`);
+        
+        // Add input listener for JSON validation
+        const jsonInput = document.getElementById(`jsoninput-${key}`);
+        if (jsonInput) {
+            jsonInput.addEventListener('input', function() {
+                validatePerRowJson(key);
+            });
+        }
         return key;
     }
 
@@ -901,10 +935,7 @@
                 'gosats_onboarded': 'badge-gosats_onboarded',
                 'gosats_swapped': 'badge-gosats_swapped',
                 'gosats_no_coins': 'badge-gosats_no_coins',
-                'swapping': 'badge-swapping',
-                'swapping_completed': 'badge-swapping_completed',
-                'swapping_retry': 'badge-swapping_retry',
-                'swap_verified': 'badge-swap_verified',
+                'balance_info': 'badge-gosats_logged_in',
                 'deleting': 'badge-deleting',
                 'done': 'badge-done',
                 'error': 'badge-error',
@@ -922,10 +953,8 @@
                 'gosats_onboarded': '🎉 Onboarded!',
                 'gosats_swapped': '🔄 Swapped',
                 'gosats_no_coins': '⛔ No Coins',
-                'swapping': '🔄 Swapping...',
-                'swapping_completed': '✅ Swap Done',
-                'swapping_retry': '🔄 Retry Swap',
-                'swap_verified': '✅ Verified',
+                'balance_info': '💰 Balance',
+                'deleting': '🗑️ Deleting',
             };
             const label = labelMap[status] || status.replace(/_/g, ' ').toUpperCase();
             statusSpan.className = `badge ${cls}`;
@@ -949,108 +978,15 @@
             }
         }
         if (data.status === 'done' || data.status === 'error' || data.status === 'cancelled') {
-            const inp = document.getElementById(`input-${key}`);
-            const sendBtn = document.getElementById(`send-${key}`);
-            if (inp) inp.disabled = true;
-            if (sendBtn) sendBtn.disabled = true;
-            const vc = document.getElementById(`verify-container-${key}`);
-            if (vc) {
-                vc.style.display = 'none';
-                const vb = document.getElementById(`verify-btn-${key}`);
-                if (vb) vb.style.display = 'none';
-            }
+            // No OTP input to disable
             runningTasks.delete(key);
         }
     }
 
     function showInput(key, type, message) {
-        const inp = document.getElementById(`input-${key}`);
-        const sendBtn = document.getElementById(`send-${key}`);
-        const vc = document.getElementById(`verify-container-${key}`);
-        const vMsg = document.getElementById(`verify-msg-${key}`);
-        const vBtn = document.getElementById(`verify-btn-${key}`);
-        if (!inp || !sendBtn || !vc) return;
-
-        inp.style.display = '';
-        sendBtn.style.display = '';
-        vc.style.display = 'none';
-        vBtn.style.display = 'none';
-        inp.disabled = true;
-        sendBtn.disabled = true;
-
-        if (type === 'swap_verify') {
-            inp.style.display = 'none';
-            sendBtn.style.display = 'none';
-            vc.style.display = 'flex';
-            vMsg.textContent = message || 'Click to verify swap completion';
-            vBtn.style.display = 'inline-block';
-            pendingInputs[key] = type;
-            vBtn.disabled = false;
-            const row = rows[key];
-            if (row) {
-                const statusSpan = row.querySelector('.status .badge');
-                if (statusSpan) {
-                    statusSpan.className = 'badge badge-waiting';
-                    statusSpan.textContent = '🔍 Verify';
-                }
-            }
-        } else {
-            inp.style.display = '';
-            sendBtn.style.display = '';
-            vc.style.display = 'none';
-            inp.disabled = false;
-            sendBtn.disabled = false;
-            if (type === 'otp') inp.placeholder = '🔑 OTP';
-            else if (type === 'delete_otp') inp.placeholder = '🗑️ Delete OTP';
-            else if (type === 'confirm_swap') inp.placeholder = 'yes/no';
-            else inp.placeholder = 'Input';
-            inp.value = '';
-            inp.focus();
-            pendingInputs[key] = type;
-            const row = rows[key];
-            if (row) {
-                const statusSpan = row.querySelector('.status .badge');
-                if (statusSpan) {
-                    statusSpan.className = 'badge badge-waiting';
-                    statusSpan.textContent = '⌨️ Waiting';
-                }
-            }
-        }
-    }
-
-    function sendInput(key) {
-        const inp = document.getElementById(`input-${key}`);
-        if (!inp) return;
-        const value = inp.value.trim();
-        if (!value) { alert('Please enter a value'); return; }
-        socket.send(JSON.stringify({ type: 'input_response', device: key, value: value }));
-        inp.disabled = true;
-        const sendBtn = document.getElementById(`send-${key}`);
-        if (sendBtn) sendBtn.disabled = true;
-        delete pendingInputs[key];
-        addLog(rowData[key].phone, `Input sent: ${value}`);
-        const vc = document.getElementById(`verify-container-${key}`);
-        if (vc) vc.style.display = 'none';
-    }
-
-    function verifySwap(key) {
-        if (!rows[key]) return;
-        if (!socket || socket.readyState !== WebSocket.OPEN) {
-            alert('Not connected to server');
-            return;
-        }
-        socket.send(JSON.stringify({ type: 'verify_swap', device: key }));
-        addLog(rowData[key].phone, 'Verify Swap requested...');
-        const vBtn = document.getElementById(`verify-btn-${key}`);
-        if (vBtn) vBtn.disabled = true;
-        const row = rows[key];
-        if (row) {
-            const statusSpan = row.querySelector('.status .badge');
-            if (statusSpan) {
-                statusSpan.className = 'badge badge-waiting';
-                statusSpan.textContent = '⏳ Verifying...';
-            }
-        }
+        // We no longer have OTP input, but keep this for compatibility
+        // Could show a notification or something
+        addLog(rowData[key].phone, `Input required (${type}): ${message} - Auto-fetching from panel.`);
     }
 
     // ============================================================
@@ -1070,12 +1006,12 @@
             return;
         }
         
-        // If JSON mode is active, send the JSON data along with the request
-        let jsonData = null;
-        if (jsonMode && jsonSessionData) {
-            jsonData = jsonSessionData;
-            addLog(data.phone, 'Using JSON session for login');
+        // Determine JSON for this device
+        let perDeviceJson = {};
+        if (!globalJsonMode && data.jsonData) {
+            perDeviceJson[key] = data.jsonData;
         }
+        // If global mode is active, we send globalJsonData separately (backend will use it)
         
         socket.send(JSON.stringify({
             type: 'start_single',
@@ -1083,7 +1019,8 @@
             phone: data.phone,
             device: data.device,
             mode: mode,
-            json_data: jsonData  // Send JSON session data if available
+            json_data: globalJsonMode ? globalJsonData : null,
+            per_device_json: perDeviceJson
         }));
         addLog(data.phone, `Starting single device...`);
         const startBtn = document.getElementById(`start-${key}`);
@@ -1091,14 +1028,6 @@
             startBtn.disabled = true;
             startBtn.textContent = '⏳';
         }
-        const vc = document.getElementById(`verify-container-${key}`);
-        if (vc) vc.style.display = 'none';
-        const vBtn = document.getElementById(`verify-btn-${key}`);
-        if (vBtn) vBtn.style.display = 'none';
-        const inp = document.getElementById(`input-${key}`);
-        if (inp) inp.disabled = true;
-        const sendBtn = document.getElementById(`send-${key}`);
-        if (sendBtn) sendBtn.disabled = true;
     }
 
     function stopSingle(key) {
@@ -1170,12 +1099,17 @@
         }
         const mode = document.querySelector('input[name="mode"]:checked').value;
         const tasks = [];
+        const perDeviceJson = {};
         for (const key in rowData) {
             const data = rowData[key];
             if (!data.phone && !data.device) continue;
             if (runningTasks.has(key)) continue;
             if (data.status === 'idle' || data.status === 'done' || data.status === 'error' || data.status === 'cancelled') {
                 tasks.push({ phone: data.phone, device: data.device, key: key });
+                // Collect per-device JSON if not global
+                if (!globalJsonMode && data.jsonData) {
+                    perDeviceJson[key] = data.jsonData;
+                }
             }
         }
         if (!tasks.length) {
@@ -1186,12 +1120,7 @@
         document.getElementById('startAllBtn').disabled = true;
         document.getElementById('stopAllBtn').disabled = false;
         
-        // If JSON mode is active, send JSON data
-        let jsonData = null;
-        if (jsonMode && jsonSessionData) {
-            jsonData = jsonSessionData;
-            addLog('System', 'JSON Login mode active - all tasks will use JSON session');
-        }
+        const jsonData = globalJsonMode ? globalJsonData : null;
         
         const phoneLines = tasks.map(t => {
             runningTasks.add(t.key);
@@ -1204,9 +1133,10 @@
             phone_input: phoneLines,
             mode: mode,
             devices_only: false,
-            json_data: jsonData
+            json_data: jsonData,
+            per_device_json: perDeviceJson
         }));
-        addLog('System', `Starting ${tasks.length} tasks with JSON mode: ${jsonMode}`);
+        addLog('System', `Starting ${tasks.length} tasks (global JSON: ${!!jsonData}, per-device JSON: ${Object.keys(perDeviceJson).length})`);
     }
 
     function stopAll() {
@@ -1257,11 +1187,15 @@
         closeJsonModal();
         closeBulk();
         
-        // Reset JSON mode
-        jsonMode = false;
-        jsonSessionData = null;
+        globalJsonMode = false;
+        globalJsonData = null;
         document.getElementById('jsonModeBtn').classList.remove('active');
-        document.getElementById('jsonModeBtn').textContent = '📄 JSON Login';
+        document.getElementById('jsonModeBtn').textContent = '📄 Global JSON';
+        // Re-enable per-row JSON fields
+        document.querySelectorAll('.json-input-field').forEach(el => {
+            el.disabled = false;
+            el.placeholder = 'Paste JSON session...';
+        });
     }
 
     // ============================================================
