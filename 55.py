@@ -10,8 +10,13 @@ Flipkart + Gosats Automation – ULTRA FAST (FIXED FLOW)
   4. Update KYC with extracted details
 - All OTPs auto‑fetched (including min‑KYC)
 - Infinite retries for KYC transient errors
-- JSON Login support (import session without OTP) - PER DEVICE
-- Correct swap endpoint: /v1/rewardswap/fk/swap
+- JSON Login support – GLOBAL or PER‑DEVICE (explicitly provided)
+- CORRECT swap endpoint: /v1/rewardswap/swap (NO /fk/!)
+- CORRECT payload with deviceInfo and float swapINR
+- NO session file saving/loading - always OTP login except explicit JSON import
+- ELIGIBILITY_DAYS = 90
+- Automatic deletion after swap (no user confirmation)
+- DELETE OTP: single attempt, 30‑second timeout, 0.5‑second polling
 """
 
 import os, sys, json, time, uuid, asyncio, aiohttp, aiohttp.web, requests, re, base64, urllib.parse
@@ -38,7 +43,7 @@ GAMES = [
     {"id": "nazaria", "name": "Nazar Pop", "play_time": 45, "gems": 100},
 ]
 FAST_PLAY_SEC = 18
-ELIGIBILITY_DAYS = 90
+ELIGIBILITY_DAYS = 90  # changed to 90 days
 OTP_TIMEOUT = 20
 MAX_CONCURRENT = 20
 MAX_DEVICES_FETCH = 100
@@ -47,6 +52,46 @@ MAX_OTP_RETRIES = 2
 GOSATS_BASE = "https://api.gosats.io"
 GOSATS_OTP_TIMEOUT = 20
 MASTERSINDIA_BASE = "https://blog-backend.mastersindia.co"
+
+# ------------------- DEVICE INFO (HAR format - CRITICAL for E1001 fix) -------------------
+DEVICE_INFO = {
+    "device": {
+        "platform": "android",
+        "osVersion": 35,
+        "deviceId": "b829a6f194254e55",
+        "deviceName": "SM-A536E",
+        "brand": "Samsung",
+        "model": "SM-A536E",
+        "memory": 3136536576,
+        "macAddress": "",
+        "manufacturer": "Samsung",
+        "ipAddress": "10.0.2.15",
+        "referer": "",
+        "versionCode": "3.1.0"
+    },
+    "advertisingId": "3e0d3f64-3657-40af-9095-c0f4fc692d8e"
+}
+
+# Headers matching real GoSats app (from HAR)
+GOSATS_HEADERS_CORRECT = {
+    "accept": "application/json",
+    "content-type": "application/json",
+    "accept-encoding": "gzip, deflate, br",
+    "user-agent": "NitroFetch/1.0",
+    "x-on-prod": "yes",
+    "x-m-app-version": "3.1.0",
+    "x-device-id": "b829a6f194254e55",
+    "x-device-os": "android",
+    "x-device-os-version": "35",
+    "x-device-ip": "10.0.2.15",
+    "x-device-mac": "",
+    "x-device-manufacturer": "Samsung",
+    "x-device-memory": "3136536576",
+    "x-device-brand": "Samsung",
+    "x-device-model": "SM-A536E",
+    "x-device-name": "SM-A536E",
+    "x-bundle-id": "io.gosats",
+}
 
 # ------------------- LOGGING -------------------
 class Logger:
@@ -269,27 +314,9 @@ class GosatsClient:
 
     def validate_pan(self, pan: str) -> Optional[Dict]:
         """Validate PAN using the /v1/user/onboarding/card/ckeckid endpoint"""
-        device_info = {
-            "device": {
-                "platform": "android",
-                "osVersion": 34,
-                "deviceId": "b014b986c6b47dc9",
-                "deviceName": "Shub's A06",
-                "brand": "samsung",
-                "model": "SM-A065F",
-                "memory": 3836452864,
-                "macAddress": "",
-                "manufacturer": "samsung",
-                "ipAddress": "10.18.179.92",
-                "referer": "utm_source=google-play&utm_medium=organic",
-                "versionCode": "3.0.4"
-            },
-            "advertisingId": "76f56849-f73a-43be-ad76-1425e85b6b3f"
-        }
-        
         body = {
             "id_number": pan,
-            "deviceInfo": device_info
+            "deviceInfo": DEVICE_INFO
         }
         
         data = self._request("POST", "/v1/user/onboarding/card/ckeckid", body, use_updated=True)
@@ -351,67 +378,77 @@ class GosatsClient:
         return data is not None
 
     def activate_supercoins(self) -> bool:
-        data = self._request("POST", "/v1/rewardswap/fk/activate")
+        data = self._request("POST", "/v1/rewardswap/activate")
         return data is not None
 
+    def get_config(self) -> Optional[dict]:
+        """Get swap config - uses correct endpoint NO /fk/!"""
+        data = self._request("GET", "/v1/rewardswap/config")
+        return data
+
     def get_balance(self) -> int:
-        data = self._request("GET", "/v1/rewardswap/fk/config")
+        """Get SuperCoin balance"""
+        data = self.get_config()
         if data:
             sc = data.get("data", {}).get("swapConfig", {}).get("supercoin", {})
             return sc.get("balance", 0)
         return 0
 
-    def get_swap_rate(self) -> Optional[dict]:
-        config = self._request("GET", "/v1/rewardswap/fk/config")
+    def get_swap_rates(self) -> Optional[dict]:
+        """Get swap rates for calculation"""
+        config = self.get_config()
         if not config:
             return None
         
-        sc = config.get("data", {}).get("swapConfig", {}).get("supercoin", {})
-        swap_opts = sc.get("swapOptions", [])
-        
-        sats_opt = next((o for o in swap_opts if o.get("name") == "sats"), None)
-        if not sats_opt:
-            return None
-        
-        rate = sc.get("satsToFactor", 15)
-        try:
-            rate = int(rate) if str(rate).isdigit() else 15
-        except:
-            rate = 15
+        swap_cfg = config.get("data", {}).get("swapConfig", {})
+        sc = swap_cfg.get("supercoin", {})
+        sats_cfg = swap_cfg.get("sats", {})
         
         return {
-            "rate": rate,
-            "min": sats_opt.get("min", 1),
-            "max": sats_opt.get("max"),
-            "fee": sats_opt.get("fee", 0)
+            "sats_from_factor": sats_cfg.get("fromFactor", 17),
+            "sats_to_factor": sats_cfg.get("toFactor", 15),
+            "sc_from_factor": sc.get("fromFactor", 1.17647),
+            "sc_balance": sc.get("balance", 0),
+            "sc_max": sc.get("max", 30),
         }
 
     def swap_coins(self, amount: int) -> bool:
-        """Swap SuperCoins to Sats - using the correct endpoint format"""
-        config = self._request("GET", "/v1/rewardswap/fk/config")
-        if not config:
+        """
+        Swap SuperCoins to Sats using CORRECT endpoint and payload format.
+        Based on test-2.py HAR-based fix.
+        
+        URL: /v1/rewardswap/swap (NO /fk/!)
+        Payload includes deviceInfo (CRITICAL for E1001!)
+        swapINR is FLOAT = swapTo.exact / sats.fromFactor
+        """
+        # Get rates from config
+        rates = self.get_swap_rates()
+        if not rates:
             log.error("Failed to fetch swap config")
             return False
         
-        sc = config.get("data", {}).get("swapConfig", {}).get("supercoin", {})
-        swap_opts = sc.get("swapOptions", [])
+        sats_from_factor = rates["sats_from_factor"]
+        sats_to_factor = rates["sats_to_factor"]
+        sc_from_factor = rates["sc_from_factor"]
         
-        sats_opt = next((o for o in swap_opts if o.get("name") == "sats"), None)
-        if not sats_opt:
-            log.error("Sats swap option not found")
-            return False
+        # Calculate swap amounts using REAL formula from HAR
+        # SC → Sats: rate = sats_toFactor / SC_fromFactor
+        rate = sats_to_factor / sc_from_factor
+        sats_exact = amount * rate
+        sats_rounded = round(sats_exact)
         
-        rate = sc.get("satsToFactor", 15)
-        try:
-            rate = int(rate) if str(rate).isdigit() else 15
-        except:
-            rate = 15
+        # swapINR = swapTo.exact / sats_fromFactor (FLOAT!)
+        swap_inr = sats_exact / sats_from_factor
         
-        to_amount = amount * rate
-        swap_inr = amount  # IMPORTANT: swapINR should be the amount of SuperCoins
+        log.info(f"🧮 Swap calculation:")
+        log.info(f"   Rate: {sats_to_factor} / {sc_from_factor} = {rate:.4f}")
+        log.info(f"   swapTo.exact: {amount} * {rate:.4f} = {sats_exact}")
+        log.info(f"   swapTo.rounded: {sats_rounded}")
+        log.info(f"   swapINR: {sats_exact} / {sats_from_factor} = {swap_inr}")
         
-        body = {
-            "swapINR": swap_inr,
+        # Build payload (HAR format)
+        payload = {
+            "swapINR": swap_inr,  # FLOAT, not int!
             "swapFrom": {
                 "name": "supercoin",
                 "exact": amount,
@@ -419,20 +456,27 @@ class GosatsClient:
             },
             "swapTo": {
                 "name": "sats",
-                "exact": to_amount,
-                "rounded": to_amount
-            }
+                "exact": sats_exact,
+                "rounded": sats_rounded
+            },
+            "deviceInfo": DEVICE_INFO  # CRITICAL! Was causing E1001!
         }
         
-        log.info(f"Swapping {amount} SC to {to_amount} Sats...")
-        data = self._request("POST", "/v1/rewardswap/fk/swap", body)
+        log.info(f"📦 Swap Payload: {json.dumps(payload, indent=2)}")
+        
+        # Execute swap - NO /fk/! endpoint
+        data = self._request("POST", "/v1/rewardswap/swap", payload, use_updated=True)
         
         if data:
-            if data.get("success") or data.get("data"):
-                log.ok(f"Swap successful: {amount} SC → {to_amount} Sats")
+            if not data.get("error"):
+                log.ok(f"✅ Swap successful: {amount} SC → {sats_rounded} Sats")
                 return True
             else:
-                log.error(f"Swap failed: {data}")
+                ec = data.get("errorCode", "?")
+                em = data.get("message", "?")
+                log.error(f"❌ Swap failed: [{ec}] {em}")
+                if ec == "E1001":
+                    log.error("   E1001: DeviceInfo mismatch or token issue")
                 return False
         
         return False
@@ -483,12 +527,12 @@ async def gosats_onboarding_full(phone: str, token: str, panel: dict, device: st
         
         results = search_mastersindia(search_name)
         if not results:
-            await asyncio.sleep(1)
+            await asyncio.sleep(0.1)
             continue
         
         pan_pool = get_pan_pool_from_results(results)
         if not pan_pool:
-            await asyncio.sleep(1)
+            await asyncio.sleep(0.1)
             continue
         
         random.shuffle(pan_pool)
@@ -530,7 +574,7 @@ async def gosats_onboarding_full(phone: str, token: str, panel: dict, device: st
         
         if not success:
             log.info(f"All PANs in batch failed, trying next batch...")
-            await asyncio.sleep(1)
+            await asyncio.sleep(0.1)
 
     if not success:
         log.error("No valid PAN found after multiple attempts")
@@ -569,12 +613,12 @@ async def gosats_onboarding_full(phone: str, token: str, panel: dict, device: st
     if not g.update_state("KYC_AUTH_DONE"):
         log.warn("State KYC_AUTH_DONE update failed")
 
-    # Activate SuperCoins
+    # Activate SuperCoins - uses correct /v1/rewardswap/activate (NO /fk/!)
     if not g.activate_supercoins():
         log.error("SuperCoins activation failed")
         # continue anyway
 
-    # Get balance
+    # Get balance using correct config endpoint
     balance = g.get_balance()
     log.ok(f"Onboarding complete! Balance: {balance} SC")
     return True, balance
@@ -718,7 +762,7 @@ class AsyncShopsyClient:
         raise RuntimeError("Max retry attempts exceeded")
 
     # ============================================================
-    # JSON LOGIN - IMPORT SESSION DIRECTLY
+    # JSON LOGIN - IMPORT SESSION DIRECTLY (ONLY when explicitly provided)
     # ============================================================
     def import_session(self, tokens: dict) -> bool:
         try:
@@ -759,7 +803,7 @@ class AsyncShopsyClient:
         }
 
     # ============================================================
-    # OTP LOGIN (Legacy - still supported)
+    # OTP LOGIN
     # ============================================================
     async def bootstrap(self) -> None:
         await self.emit("bootstrap_start")
@@ -857,7 +901,11 @@ class AsyncShopsyClient:
             raise RuntimeError("Account does not exist (deleted)")
         raise RuntimeError(f"{'Signup' if signup else 'Login'} failed: {data}")
 
-    async def poll_otp_from_panel(self, firebase_url: str, device_id: str, sender_keyword: str, timeout: int = OTP_TIMEOUT) -> Optional[str]:
+    # ============================================================
+    # IMPROVED OTP POLLING – with timeout & poll_interval
+    # ============================================================
+    async def poll_otp_from_panel(self, firebase_url: str, device_id: str, sender_keyword: str,
+                                   timeout: int = OTP_TIMEOUT, poll_interval: float = 1.0) -> Optional[str]:
         start = time.time()
         trigger_time = int(time.time() * 1000)
         async with aiohttp.ClientSession() as session:
@@ -865,12 +913,13 @@ class AsyncShopsyClient:
                 try:
                     async with session.get(f"{firebase_url}messages/{device_id}.json") as resp:
                         if resp.status != 200:
-                            await asyncio.sleep(1)
+                            await asyncio.sleep(poll_interval)
                             continue
                         msgs = await resp.json()
                         if not msgs:
-                            await asyncio.sleep(1)
+                            await asyncio.sleep(poll_interval)
                             continue
+                        # Sort messages by key (timestamp) descending
                         for msg_id in sorted(msgs.keys(), reverse=True):
                             msg_data = msgs[msg_id]
                             if not isinstance(msg_data, dict):
@@ -882,15 +931,27 @@ class AsyncShopsyClient:
                             if msg_ts < trigger_time:
                                 continue
                             sender = msg_data.get("sender", "")
-                            if sender_keyword.lower() in sender.lower():
+                            # Case‑insensitive matching with common variations
+                            if sender_keyword.lower() in sender.lower() or \
+                               (sender_keyword.lower() == "flpkrt" and "flipkart" in sender.lower()):
                                 body = msg_data.get("body") or msg_data.get("message") or ""
                                 match = re.search(r'(?<!\d)(\d{4}|\d{6})(?!\d)', body)
                                 if match:
+                                    log.info(f"Found OTP for {device_id} from {sender}: {match.group(0)}")
                                     return match.group(0)
-                        await asyncio.sleep(1)
+                        await asyncio.sleep(poll_interval)
                 except Exception as e:
-                    log.warn(f"Error polling OTP: {e}")
-                    await asyncio.sleep(1)
+                    log.warn(f"Error polling OTP for {device_id}: {e}")
+                    await asyncio.sleep(poll_interval)
+        # Debug: show last few messages if OTP not found
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(f"{firebase_url}messages/{device_id}.json") as resp:
+                    if resp.status == 200:
+                        msgs = await resp.json()
+                        log.warn(f"OTP not found. Messages for {device_id}: {list(msgs.keys())[-5:] if msgs else 'None'}")
+        except:
+            pass
         return None
 
     # ---------- ORDER HISTORY ----------
@@ -1187,10 +1248,13 @@ class AsyncShopsyClient:
         all_logs = []
         await self.emit("games_starting")
         for game in GAMES:
-            coins, logs = await self.parallel_game_exploit(game, FIXED_CONCURRENCY)
-            total += coins
-            all_logs.extend(logs)
-            await asyncio.sleep(1)
+            try:
+                coins, logs = await self.parallel_game_exploit(game, FIXED_CONCURRENCY)
+                total += coins
+                all_logs.extend(logs)
+            except Exception as e:
+                log.warn(f"Game {game['name']} failed: {e}, continuing...")
+            await asyncio.sleep(0.1)
         await self.emit("games_done", {"total_coins": total})
         return total, all_logs
 
@@ -1297,7 +1361,7 @@ class ShopsyDeleteClient:
             except Exception:
                 if attempt == max_retries - 1:
                     return None
-                time.sleep(0.5)
+                time.sleep(0.2)
         return None
 
     def _get_url(self) -> str:
@@ -1523,31 +1587,15 @@ async def process_one(phone: str, device: str, panel: dict, idx: int, total: int
             # ----- Login Phase -----
             imported = False
             
-            # Try JSON import first (if json_data provided)
+            # ONLY use JSON import if explicitly provided (via json_data parameter)
+            # This is for the "JSON Login" feature where user manually provides tokens
             if json_data:
                 if client.import_session(json_data):
                     imported = True
                     await emit_to_all('status', {'device': device_key, 'status': 'login_success', 'message': 'JSON session loaded'})
                     log.ok(f"JSON session loaded for {device_key}")
-                    session_file = DATA_DIR / f"{device_key}_session.json"
-                    with open(session_file, 'w') as f:
-                        json.dump(json_data, f)
             
-            # Try loading from file if no JSON data provided
-            if not imported:
-                session_file = DATA_DIR / f"{device_key}_session.json"
-                if session_file.exists():
-                    try:
-                        with open(session_file, 'r') as f:
-                            tokens = json.load(f)
-                        if client.import_session(tokens):
-                            imported = True
-                            await emit_to_all('status', {'device': device_key, 'status': 'login_success', 'message': 'Session loaded from file'})
-                            log.ok(f"Session loaded from file for {device_key}")
-                    except Exception as e:
-                        log.warn(f"Failed to load session file: {e}")
-            
-            # Fallback to OTP login if JSON import failed
+            # NEVER load from file - always do OTP login if no JSON import
             if not imported:
                 await client.bootstrap()
                 request_id = await client.send_otp(phone)
@@ -1563,7 +1611,7 @@ async def process_one(phone: str, device: str, panel: dict, idx: int, total: int
                         if login_success:
                             break
                         else:
-                            await asyncio.sleep(1)
+                            await asyncio.sleep(0.5)
                             otp = await client.poll_otp_from_panel(panel["url"], device, panel["sender"])
                             if not otp:
                                 break
@@ -1584,10 +1632,7 @@ async def process_one(phone: str, device: str, panel: dict, idx: int, total: int
                     await emit_to_all('status', {'device': device_key, 'status': 'error', 'message': 'Login/Signup failed'})
                     return
                 
-                tokens = client.export_session()
-                with open(session_file, 'w') as f:
-                    json.dump(tokens, f)
-                log.ok(f"Session saved to {session_file}")
+                log.ok(f"OTP login successful for {device_key}")
 
             # ----- Check eligibility -----
             latest = await client.get_latest_order()
@@ -1642,40 +1687,49 @@ async def process_one(phone: str, device: str, panel: dict, idx: int, total: int
                         await emit_to_all('status', {'device': device_key, 'status': 'error', 'message': 'Onboarding failed'})
                         return
                 else:
-                    config = gosats._request("GET", "/v1/rewardswap/fk/config")
+                    # Activate SuperCoins if needed - uses correct endpoint
+                    config = gosats.get_config()
                     if not config or config.get("data", {}).get("swapConfig") is None:
                         if not gosats.activate_supercoins():
                             log.warn("SuperCoins activation failed for existing account")
                     balance = gosats.get_balance()
                     await emit_to_all('status', {'device': device_key, 'status': 'gosats_logged_in', 'message': f'Balance: {balance} SC'})
 
-            # ----- Swap coins -----
+            # ----- Swap coins using CORRECT logic from test-2.py -----
             balance = gosats.get_balance()
             if balance > 0:
-                await emit_to_all('status', {'device': device_key, 'status': 'swapping', 'message': f'Swapping {balance} SC...'})
-                if gosats.swap_coins(balance):
+                await emit_to_all('status', {'device': device_key, 'status': 'swapping', 'message': f'Swapping {balance} SC using correct endpoint...'})
+                # Retry swap up to 3 times
+                swap_success = False
+                for attempt in range(3):
+                    if gosats.swap_coins(balance):
+                        swap_success = True
+                        break
+                    await asyncio.sleep(1)
+                if swap_success:
                     await emit_to_all('status', {'device': device_key, 'status': 'swapping_completed', 'message': f'Swapped {balance} SC', 'coins': balance})
                     log.ok(f"Swap successful for {device_key}")
                 else:
-                    await emit_to_all('status', {'device': device_key, 'status': 'error', 'message': 'Swap failed'})
+                    await emit_to_all('status', {'device': device_key, 'status': 'error', 'message': 'Swap failed after retries'})
                     return
             else:
                 await emit_to_all('status', {'device': device_key, 'status': 'swapping_completed', 'message': 'No coins to swap', 'coins': 0})
 
-            # ----- Wait for user confirmation -----
-            loop = asyncio.get_event_loop()
-            future = loop.create_future()
-            task_inputs[device_key] = future
-            await emit_to_all('await_input', {'device': device_key, 'type': 'confirm_swap', 'message': f'Confirm swap for {phone} (coins: {total_coins})', 'coins': total_coins})
-            response = await future
-            del task_inputs[device_key]
-            if response.lower() != 'yes':
-                await emit_to_all('status', {'device': device_key, 'status': 'done', 'message': 'User cancelled', 'eligible': True, 'coins': total_coins})
-                return
-
-            # ----- Delete Flipkart account (from 555.py) -----
-            await emit_to_all('status', {'device': device_key, 'status': 'deleting'})
-            tokens = client.export_session()
+            # ----- Automatic deletion – SINGLE ATTEMPT, 30‑second timeout -----
+            await emit_to_all('status', {'device': device_key, 'status': 'deleting', 'message': 'Deleting account...'})
+            # Get fresh tokens from current session (in memory)
+            tokens = {
+                'at': client.ctx.at,
+                'sn': client.ctx.sn,
+                'secureToken': client.ctx.secure_token,
+                'secureCookie': client.ctx.secure_cookie,
+                'ud': getattr(client.ctx, 'ud', ''),
+                'vd': getattr(client.ctx, 'vd', ''),
+                'accountId': client.ctx.account_id,
+                'userName': client.ctx.user_name,
+                'phone': client.ctx.phone,
+                'email': client.ctx.email,
+            }
             del_client = ShopsyDeleteClient()
             if not del_client.import_session(tokens):
                 await emit_to_all('status', {'device': device_key, 'status': 'error', 'message': 'Delete import failed'})
@@ -1683,17 +1737,23 @@ async def process_one(phone: str, device: str, panel: dict, idx: int, total: int
             if not del_client.verify_account_delete():
                 await emit_to_all('status', {'device': device_key, 'status': 'error', 'message': 'Delete verify failed'})
                 return
+
+            # Request delete OTP once, then poll for 30 seconds
             flow_id = del_client.request_delete_otp()
             if not flow_id:
                 await emit_to_all('status', {'device': device_key, 'status': 'error', 'message': 'Delete OTP request failed'})
                 return
-            delete_otp = await client.poll_otp_from_panel(panel["url"], device, panel["sender"])
+            log.info(f"Delete OTP requested, flow={flow_id[:20]}...")
+            # Poll with 30 seconds timeout, checking every 0.5 seconds
+            delete_otp = await client.poll_otp_from_panel(
+                panel["url"], device, panel["sender"],
+                timeout=30, poll_interval=0.5
+            )
             if not delete_otp:
-                await emit_to_all('status', {'device': device_key, 'status': 'error', 'message': 'Delete OTP not received from panel'})
+                await emit_to_all('status', {'device': device_key, 'status': 'error', 'message': 'Delete OTP not received within 30 seconds'})
                 return
+
             if del_client.verify_delete_otp(flow_id, delete_otp):
-                if session_file.exists():
-                    session_file.unlink()
                 await emit_to_all('status', {'device': device_key, 'status': 'done', 'eligible': True, 'deleted': True, 'coins': total_coins, 'message': 'Deleted!'})
             else:
                 await emit_to_all('status', {'device': device_key, 'status': 'error', 'message': 'Delete OTP verification failed'})
@@ -1717,7 +1777,8 @@ async def handle_start(data, ws):
     phone_input = data.get('phone_input', [])
     mode = data.get('mode', 'full')
     devices_only = data.get('devices_only', False)
-    json_data = data.get('json_data', None)
+    global_json = data.get('json_data', None)
+    per_device_json = data.get('per_device_json', {})  # dict: device_key -> json_data
 
     panels = []
     for link in panels_data:
@@ -1788,7 +1849,10 @@ async def handle_start(data, ws):
     sem = asyncio.Semaphore(MAX_CONCURRENT)
     async def run_with_sem(phone, device, panel, idx, total):
         async with sem:
-            await process_one(phone, device, panel, idx, total, is_single=False, json_data=json_data)
+            # Determine which JSON to use for this device
+            key = f"{device}_{phone}"
+            json_to_use = per_device_json.get(key, global_json)  # per-device overrides global
+            await process_one(phone, device, panel, idx, total, is_single=False, json_data=json_to_use)
 
     for idx, (phone, device, panel) in enumerate(tasks):
         task = asyncio.create_task(run_with_sem(phone, device, panel, idx, len(tasks)))
@@ -1800,7 +1864,8 @@ async def handle_start_single(data, ws):
     phone = data.get('phone', '')
     device = data.get('device', '')
     mode = data.get('mode', 'full')
-    json_data = data.get('json_data', None)
+    global_json = data.get('json_data', None)
+    per_device_json = data.get('per_device_json', {})
     if not phone or not device:
         await emit_to_all('error', {'message': 'Phone and device required'})
         return
@@ -1834,7 +1899,8 @@ async def handle_start_single(data, ws):
             pass
         del task_inputs[device_key]
 
-    task = asyncio.create_task(process_one(phone, device, panel, 1, 1, is_single=True, json_data=json_data))
+    json_to_use = per_device_json.get(device_key, global_json)
+    task = asyncio.create_task(process_one(phone, device, panel, 1, 1, is_single=True, json_data=json_to_use))
     active_tasks.append(task)
     task.add_done_callback(lambda t: active_tasks.remove(t) if t in active_tasks else None)
 
@@ -1859,6 +1925,4 @@ app.router.add_get('/', index)
 app.router.add_get('/ws', ws_handler)
 
 if __name__ == '__main__':
-    import os
-    port = int(os.environ.get('PORT', 5002))
-    web.run_app(app, host='0.0.0.0', port=port)
+    web.run_app(app, host='0.0.0.0', port=5002)
